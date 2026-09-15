@@ -37,6 +37,7 @@ impl<'a, T: FromSql<'a>> FromSql<'a> for ArrayIterator<'a, T> {
         raw: &'a [u8],
     ) -> Result<ArrayIterator<'a, T>, Box<dyn std::error::Error + Sync + Send>> {
         let member_type = match *escape_domain(ty).kind() {
+            Kind::Array(ref member) if T::accepts(member) => member,
             Kind::Array(ref member) => escape_domain(member),
             _ => panic!("expected array type got {ty}"),
         };
@@ -52,7 +53,7 @@ impl<'a, T: FromSql<'a>> FromSql<'a> for ArrayIterator<'a, T> {
     }
     fn accepts(ty: &Type) -> bool {
         match *ty.kind() {
-            Kind::Array(ref inner) => T::accepts(escape_domain(inner)),
+            Kind::Array(ref inner) => T::accepts(inner) || T::accepts(escape_domain(inner)),
             _ => false,
         }
     }

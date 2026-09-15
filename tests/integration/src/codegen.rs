@@ -18,10 +18,12 @@ pub(crate) fn run_codegen_test(
     let fixtures_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/codegen");
     let test_suites = TestSuite::<CodegenTest>::read(fixtures_path);
 
-    let tmp_dir = tempdir()?;
     for suite in test_suites {
         println!("{}", format!("[codegen] {}", suite.name).magenta());
         for test in suite.tests {
+            // Destinations repeat across tests, so each test checks into its own directory.
+            let tmp_dir = tempdir()?;
+
             // Reset DB
             reset_db(client)?;
 
