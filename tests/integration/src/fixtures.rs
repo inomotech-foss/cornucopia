@@ -92,6 +92,9 @@ pub(crate) struct ErrorTest {
     pub(crate) schema: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) require_typed: bool,
+    /// `types.domains` entries, for tests covering domain-mapping config errors
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub(crate) domains: std::collections::HashMap<String, String>,
     pub(crate) error: String,
 }
 
@@ -101,11 +104,14 @@ fn is_false(value: &bool) -> bool {
 
 impl From<&ErrorTest> for Config {
     fn from(error_test: &ErrorTest) -> Self {
-        Config::builder()
+        let mut builder = Config::builder()
             .r#async(false)
             .sync(true)
             .derive_traits(vec!["serde::Serialize".to_string()])
-            .require_typed(error_test.require_typed)
-            .build()
+            .require_typed(error_test.require_typed);
+        for (domain, rust_type) in &error_test.domains {
+            builder = builder.add_domain_mapping(domain.clone(), rust_type.clone());
+        }
+        builder.build()
     }
 }
