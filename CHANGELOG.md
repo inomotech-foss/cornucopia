@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `types.domains` option to map a domain to a caller-provided Rust type, instead of falling back to its base type
 - `col: domain_name` row annotation override, to read an ordinary result column as a mapped domain: PostgreSQL always reports such a column as the domain's base type, so `types.domains` alone cannot reach it there
 
+### Changed
+
+- a `rust-version` in `[manifest.package]` of 1.85 or higher, or inherited from the workspace, is kept on the generated crate
+
 ## [1.0.1](https://github.com/cornucopia-rs/cornucopia/compare/cornucopia-v1.0.0...cornucopia-v1.0.1) - 2026-08-12
 
 ### Fixed

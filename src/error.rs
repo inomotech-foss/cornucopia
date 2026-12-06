@@ -24,15 +24,15 @@ pub(crate) enum Warning {
         )
     )]
     IgnoredManifestEdition,
-    /// User set `manifest.package.rust-version`, which cornucopia controls.
-    #[error("`manifest.package.rust-version` is ignored")]
+    /// User set `manifest.package.rust-version` below what the generated code needs.
+    #[error("`manifest.package.rust-version` is below 1.85")]
     #[diagnostic(
         severity(Warning),
         help(
-            "Cornucopia controls the MSRV of the generated crate because it is tied to the edition cornucopia emits for. Remove this key from your config."
+            "The generated crate uses edition 2024, which needs Rust 1.85. Cornucopia uses 1.85 instead. Raise the value or remove this key from your config."
         )
     )]
-    IgnoredManifestRustVersion,
+    LowManifestRustVersion,
     /// User set the deprecated `types.type-traits-mapping` field.
     #[error("`types.type-traits-mapping` is deprecated")]
     #[diagnostic(

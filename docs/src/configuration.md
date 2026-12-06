@@ -146,7 +146,9 @@ my_custom_types = { path = "../types" }
 This gives you complete control over the generated Cargo.toml. Cornucopia will automatically merge your configuration with the required PostgreSQL dependencies based on the types found in your SQL queries.
 
 ### Rust edition and version
-The `edition` and `rust-version` values on the generated crate are fixed by Cornucopia since they depend on the generated code itself. Setting these values in `[manifest.package]` has no effect.
+Cornucopia fixes the `edition` of the generated crate to 2024, because the generated code depends on it. Setting `edition` in `[manifest.package]` has no effect.
+
+The `rust-version` defaults to 1.85, the first version with edition 2024. You can set a higher value or inherit it with `rust-version.workspace = true`. Cargo picks dependency versions that support the `rust-version`, so an application can set it to its toolchain to get the newest ones. A value below 1.85 is replaced with 1.85.
 
 ### Dependency merging
 Cornucopia automatically adds dependencies based on your PostgreSQL schema:

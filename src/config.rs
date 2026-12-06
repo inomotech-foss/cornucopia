@@ -299,11 +299,39 @@ impl TypeMapping {
     }
 }
 
+/// The first Rust version with edition 2024.
+const MIN_RUST_VERSION: (u64, u64) = (1, 85);
+
 /// Overwrite the fields on the generated crate's `[package]` that are
-/// determined by cornucopia rather than the user.
+/// determined by cornucopia rather than the user. A `rust-version` is kept
+/// unless it is below the one the generated code needs.
 fn enforce_cornucopia_controlled_fields(package: &mut cargo_toml::Package) {
     package.edition = cargo_toml::Inheritable::Set(cargo_toml::Edition::E2024);
-    package.rust_version = Some(cargo_toml::Inheritable::Set("1.85".into()));
+    match &package.rust_version {
+        Some(version) if rust_version_is_supported(version) => {}
+        Some(_) => {
+            Warning::LowManifestRustVersion.emit();
+            package.rust_version = Some(min_rust_version());
+        }
+        None => package.rust_version = Some(min_rust_version()),
+    }
+}
+
+fn min_rust_version() -> cargo_toml::Inheritable<String> {
+    let (major, minor) = MIN_RUST_VERSION;
+    cargo_toml::Inheritable::Set(format!("{major}.{minor}"))
+}
+
+/// The workspace value is out of reach here, so an inherited one is trusted.
+fn rust_version_is_supported(version: &cargo_toml::Inheritable<String>) -> bool {
+    let cargo_toml::Inheritable::Set(version) = version else {
+        return true;
+    };
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= MIN_RUST_VERSION,
+        _ => false,
+    }
 }
 
 /// Warn when the user has set fields in `[manifest.package]` that cornucopia
@@ -318,9 +346,6 @@ fn warn_on_ignored_package_fields(contents: &str) {
     };
     if package.get("edition").is_some() {
         Warning::IgnoredManifestEdition.emit();
-    }
-    if package.get("rust-version").is_some() {
-        Warning::IgnoredManifestRustVersion.emit();
     }
 }
 
@@ -745,5 +770,39 @@ rust-version = "1.70"
             cargo_toml::Inheritable::Set(cargo_toml::Edition::E2024)
         );
         assert_eq!(package.rust_version(), Some("1.85"));
+    }
+
+    fn rust_version_of(value: &str) -> Option<cargo_toml::Inheritable<String>> {
+        let toml_content = format!(
+            r#"
+queries = "db/queries"
+
+[manifest.package]
+name = "custom-name"
+rust-version = {value}
+"#
+        );
+
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        tmpfile.write_all(toml_content.as_bytes()).unwrap();
+
+        let config = Config::from_file(tmpfile.path()).unwrap();
+        config.manifest.package.unwrap().rust_version
+    }
+
+    #[test]
+    fn higher_rust_version_is_kept() {
+        assert_eq!(
+            rust_version_of(r#""1.99.0""#),
+            Some(cargo_toml::Inheritable::Set("1.99.0".into()))
+        );
+    }
+
+    #[test]
+    fn inherited_rust_version_is_kept() {
+        assert!(matches!(
+            rust_version_of("{ workspace = true }"),
+            Some(cargo_toml::Inheritable::Inherited)
+        ));
     }
 }
