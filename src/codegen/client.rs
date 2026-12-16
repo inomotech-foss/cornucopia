@@ -86,8 +86,11 @@ pub(crate) fn gen_lib(
 
             pub use #runtime::ArrayIterator;
             pub use #runtime::{Domain, DomainArray};
-            pub use #runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
-            pub use #runtime::{ArraySql, BytesSql, IterSql, StringSql};
+            pub use #runtime::{
+                AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableFromBaseArray, NullableIntoBase,
+            };
+            pub use #runtime::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};
         },
         None => quote! {
             pub mod client;
@@ -99,8 +102,11 @@ pub(crate) fn gen_lib(
 
             pub use array_iterator::ArrayIterator;
             pub use domain::{Domain, DomainArray};
-            pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
-            pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
+            pub use domain::{
+                AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableFromBaseArray, NullableIntoBase,
+            };
+            pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};
         },
     };
 
@@ -140,8 +146,11 @@ pub(crate) fn gen_runtime_lib(config: &Config) -> proc_macro2::TokenStream {
 
         pub use array_iterator::ArrayIterator;
         pub use domain::{Domain, DomainArray};
-        pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
-        pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};
+        pub use domain::{
+            AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+            NullableFromBaseArray, NullableIntoBase,
+        };
+        pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, JsonSql, StringSql};
     };
 
     let db_imports = db_imports(config);
@@ -264,7 +273,10 @@ pub fn core_domain() -> proc_macro2::TokenStream {
             marker::PhantomData,
         };
 
-        use super::{type_traits::ArraySql, utils::escape_domain};
+        use super::{
+            type_traits::{ArraySql, BaseValues},
+            utils::escape_domain,
+        };
 
         /// Writes a value of a `via-base` mapped domain as the domain's base type `B`, lent
         /// through `AsRef<B>`. Made from a reference, so a query can hold it as long as
@@ -450,6 +462,131 @@ pub fn core_domain() -> proc_macro2::TokenStream {
             }
         }
 
+        /// A wrapper above, made from a reference to the value it writes.
+        pub trait BaseOf {
+            type Value;
+            fn of(value: &Self::Value) -> &Self;
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> BaseOf for AsBase<T, B> {
+            type Value = T;
+            fn of(value: &T) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> BaseOf for NullableAsBase<T, B> {
+            type Value = Option<T>;
+            fn of(value: &Option<T>) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T>> BaseOf for IntoBase<T, B> {
+            type Value = T;
+            fn of(value: &T) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T>> BaseOf for NullableIntoBase<T, B> {
+            type Value = Option<T>;
+            fn of(value: &Option<T>) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        /// Writes a collection of a `via-base` mapped domain as an array, each element through
+        /// the wrapper `E`.
+        #[repr(transparent)]
+        pub struct BaseArray<A, E>(PhantomData<fn() -> E>, A);
+
+        /// [`BaseArray`] for a nullable array.
+        #[repr(transparent)]
+        pub struct NullableBaseArray<A, E>(PhantomData<fn() -> E>, Option<A>);
+
+        impl<A, E> BaseArray<A, E> {
+            from_ref!(A);
+        }
+
+        impl<A, E> NullableBaseArray<A, E> {
+            from_ref!(Option<A>);
+        }
+
+        impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_list()
+                    .entries(self.1.base_values().map(E::of))
+                    .finish()
+            }
+        }
+
+        impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("NullableBaseArray")
+                    .field(&self.1.as_ref().map(BaseArray::<A, E>::from_ref))
+                    .finish()
+            }
+        }
+
+        impl<A, E> ToSql for BaseArray<A, E>
+        where
+            A: BaseValues<E::Value>,
+            E: BaseOf + ToSql + Debug,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                escape_domain_to_sql(ty, out, self.1.base_values().map(E::of))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                match *ty.kind() {
+                    Kind::Array(ref member) => E::accepts(escape_domain(member)),
+                    _ => false,
+                }
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        impl<A, E> ToSql for NullableBaseArray<A, E>
+        where
+            A: BaseValues<E::Value>,
+            E: BaseOf + ToSql + Debug,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                match self.1 {
+                    Some(ref array) => BaseArray::<A, E>::from_ref(array).to_sql(ty, out),
+                    None => Ok(IsNull::Yes),
+                }
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                BaseArray::<A, E>::accepts(ty)
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
         /// Reads a value of a `via-base` mapped domain from the domain's base type `B`. A
         /// value the mapped type refuses is a decoding error.
         pub struct FromBase<T, B>(pub T, PhantomData<fn() -> B>);
@@ -469,6 +606,50 @@ pub fn core_domain() -> proc_macro2::TokenStream {
 
             fn accepts(ty: &Type) -> bool {
                 B::accepts(escape_domain(ty))
+            }
+        }
+
+        /// Reads an array of a `via-base` mapped domain, converting each element through
+        /// [`FromBase`]. An element the mapped type refuses is a decoding error.
+        pub struct FromBaseArray<T, B>(pub Vec<T>, PhantomData<fn() -> B>);
+
+        impl<'a, T, B> FromSql<'a> for FromBaseArray<T, B>
+        where
+            FromBase<T, B>: FromSql<'a>,
+        {
+            fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+                let elements = Vec::<FromBase<T, B>>::from_sql(ty, raw)?;
+                Ok(Self(
+                    elements.into_iter().map(|element| element.0).collect(),
+                    PhantomData,
+                ))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                Vec::<FromBase<T, B>>::accepts(ty)
+            }
+        }
+
+        /// [`FromBaseArray`] for an array with nullable elements.
+        pub struct NullableFromBaseArray<T, B>(pub Vec<Option<T>>, PhantomData<fn() -> B>);
+
+        impl<'a, T, B> FromSql<'a> for NullableFromBaseArray<T, B>
+        where
+            FromBase<T, B>: FromSql<'a>,
+        {
+            fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+                let elements = Vec::<Option<FromBase<T, B>>>::from_sql(ty, raw)?;
+                Ok(Self(
+                    elements
+                        .into_iter()
+                        .map(|element| element.map(|element| element.0))
+                        .collect(),
+                    PhantomData,
+                ))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                Vec::<Option<FromBase<T, B>>>::accepts(ty)
             }
         }
 
@@ -746,6 +927,76 @@ pub fn core_type_traits(dependency_analysis: &DependencyAnalysis) -> proc_macro2
                 w: &mut BytesMut,
             ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
                 escape_domain_to_sql(ty, w, (self.0)())
+            }
+        }
+
+        /// A collection a `via-base` mapped array parameter is bound from.
+        pub trait BaseValues<T>: Sync {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a;
+        }
+
+        impl<T, A: BaseValues<T> + ?Sized> BaseValues<T> for &A {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                A::base_values(self)
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for [T] {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync, const N: usize> BaseValues<T> for [T; N] {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for Vec<T> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for Box<[T]> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for std::collections::BTreeSet<T> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync, S: Sync> BaseValues<T> for std::collections::HashSet<T, S> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
             }
         }
 
@@ -1323,7 +1574,9 @@ mod tests {
 
         let lib = render(gen_lib(&DependencyAnalysis::default(), &config));
         assert!(lib.contains("mod type_traits;"));
-        assert!(lib.contains("pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};"));
+        assert!(lib.contains(
+            "pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};"
+        ));
     }
 
     #[test]
@@ -1346,9 +1599,13 @@ mod tests {
         assert!(lib.contains("pub use db_runtime::ArrayIterator;"));
         assert!(lib.contains("pub use db_runtime::{Domain, DomainArray};"));
         assert!(lib.contains(
-            "pub use db_runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};"
+            "AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase,\n    NullableBaseArray, NullableFromBaseArray, NullableIntoBase,"
         ));
-        assert!(lib.contains("pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};"));
+        assert!(
+            lib.contains(
+                "pub use db_runtime::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};"
+            )
+        );
 
         assert!(!lib.contains("mod type_traits;"));
         assert!(!lib.contains("mod domain;"));
@@ -1398,9 +1655,9 @@ mod tests {
         assert!(type_traits.contains("pub trait JsonSql"));
 
         let lib = render(gen_runtime_lib(&config));
-        assert!(
-            lib.contains("pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};")
-        );
+        assert!(lib.contains(
+            "pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, JsonSql, StringSql};"
+        ));
         assert!(!lib.contains("pub mod queries;"));
         assert!(!lib.contains("pub mod types;"));
     }

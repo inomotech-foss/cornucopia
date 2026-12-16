@@ -154,28 +154,73 @@ impl CornucopiaType {
         }
     }
 
+    /// Whether this is a `via-base` mapped domain or an array of one.
+    pub(crate) fn writes_via_base(&self) -> bool {
+        match self {
+            CornucopiaType::Array { inner, .. } => inner.via_base().is_some(),
+            _ => self.via_base().is_some(),
+        }
+    }
+
     /// [`Self::sql_wrapped`] for a field that may be nullable. A `via-base` mapped domain
     /// writes through `crate::AsBase`, or `crate::IntoBase` for a `Copy` base, each with a
-    /// `Nullable` twin. Both are made from the reference, so a query may hold them.
-    pub(crate) fn sql_wrapped_field(&self, name: &str, is_nullable: bool) -> String {
+    /// `Nullable` twin. An array of one writes through `crate::BaseArray` over those. All are
+    /// made from the reference, so a query may hold them.
+    pub(crate) fn sql_wrapped_field(
+        &self,
+        name: &str,
+        is_nullable: bool,
+        is_inner_nullable: bool,
+    ) -> String {
+        let nullable = if is_nullable { "Nullable" } else { "" };
+        match self {
+            CornucopiaType::Array { inner, .. } if inner.via_base().is_some() => {
+                let element = inner.base_writer(is_inner_nullable);
+                format!("crate::{nullable}BaseArray::<_, {element}>::from_ref({name})")
+            }
+            _ if self.via_base().is_some() => {
+                format!("{}::from_ref({name})", self.base_writer(is_nullable))
+            }
+            _ => self.sql_wrapped(name),
+        }
+    }
+
+    /// The wrapper type a `via-base` mapped domain writes through.
+    fn base_writer(&self, is_nullable: bool) -> String {
         let (CornucopiaType::Simple { rust_name, .. }, Some(base)) = (self, self.via_base()) else {
-            return self.sql_wrapped(name);
+            unreachable!("only a `via-base` mapped domain writes through its base")
         };
         let nullable = if is_nullable { "Nullable" } else { "" };
         format!(
-            "crate::{nullable}{}::<{rust_name}, {}>::from_ref({name})",
+            "crate::{nullable}{}::<{rust_name}, {}>",
             base.writer(),
             base.borrowed
         )
     }
 
-    /// The `FromSql` wrapper a `via-base` mapped domain reads through, or `None` for any
-    /// other type.
-    pub(crate) fn base_row_wrapper(&self) -> Option<String> {
-        let (CornucopiaType::Simple { rust_name, .. }, Some(base)) = (self, self.via_base()) else {
-            return None;
-        };
-        Some(format!("crate::FromBase<{rust_name}, {}>", base.owned))
+    /// The `FromSql` wrapper a `via-base` mapped domain, or an array of one, reads through,
+    /// or `None` for any other type. An array is read whole into a `Vec`, so that a value the
+    /// mapped type refuses fails the read instead of the iteration.
+    pub(crate) fn base_row_wrapper(&self, is_inner_nullable: bool) -> Option<String> {
+        match self {
+            CornucopiaType::Array { inner, .. } => {
+                let (CornucopiaType::Simple { rust_name, .. }, Some(base)) =
+                    (inner.as_ref(), inner.via_base())
+                else {
+                    return None;
+                };
+                let nullable = if is_inner_nullable { "Nullable" } else { "" };
+                Some(format!(
+                    "crate::{nullable}FromBaseArray<{rust_name}, {}>",
+                    base.owned
+                ))
+            }
+            CornucopiaType::Simple { rust_name, .. } => {
+                let base = self.via_base()?;
+                Some(format!("crate::FromBase<{rust_name}, {}>", base.owned))
+            }
+            _ => None,
+        }
     }
 
     /// Is this type need a generic lifetime
@@ -291,7 +336,10 @@ impl CornucopiaType {
         is_nullable: bool,
         is_inner_nullable: bool,
     ) -> String {
-        if self.is_copy() {
+        // An array of a `via-base` mapped domain is read owned.
+        if self.is_copy()
+            || matches!(self, CornucopiaType::Array { inner, .. } if inner.via_base().is_some())
+        {
             return name.into();
         }
 
@@ -367,13 +415,18 @@ impl CornucopiaType {
                 _ => self.param_ty(is_inner_nullable, ctx),
             },
             CornucopiaType::Array { inner, .. } => {
+                let via_base = inner.via_base().is_some();
                 let inner = inner.param_ergo_ty(is_inner_nullable, traits, ctx);
                 let inner = if is_inner_nullable {
                     format!("Option<{inner}>")
                 } else {
                     inner
                 };
-                traits.push(format!("crate::ArraySql<Item = {inner}>"));
+                if via_base {
+                    traits.push(format!("crate::BaseValues<{inner}>"));
+                } else {
+                    traits.push(format!("crate::ArraySql<Item = {inner}>"));
+                }
                 idx_char(traits.len())
             }
             CornucopiaType::Domain { inner, .. } => {
@@ -482,6 +535,9 @@ impl CornucopiaType {
                     },
                 }
             }
+            CornucopiaType::Array { inner, .. } if inner.via_base().is_some() => {
+                self.own_ty(is_inner_nullable, ctx)
+            }
             CornucopiaType::Array { inner, .. } => {
                 let inner = inner.brw_ty(is_inner_nullable, has_lifetime, ctx);
                 let inner = if is_inner_nullable {
@@ -555,7 +611,7 @@ impl TypeRegistrar {
         col_ty: &Type,
     ) -> Result<(Rc<CornucopiaType>, String), Error> {
         let ty = self::row_domain_override_type(client, &self.config, domain_name, col_ty)?;
-        if let Some(wrapper) = ty.base_row_wrapper() {
+        if let Some(wrapper) = ty.base_row_wrapper(false) {
             return Ok((Rc::new(ty), wrapper));
         }
         let CornucopiaType::Simple { rust_name, .. } = &ty else {
@@ -601,11 +657,6 @@ impl TypeRegistrar {
                 let inner = self
                     .register(name, inner_ty, query_name, module_info)?
                     .clone();
-                if inner.via_base().is_some() {
-                    return Err(Error::ViaBaseInArray {
-                        name: inner_ty.name().to_string(),
-                    });
-                }
                 self.insert(ty, || CornucopiaType::Array {
                     pg_ty: ty.clone(),
                     inner: inner.clone(),
@@ -625,6 +676,13 @@ impl TypeRegistrar {
                 let mut fields_use_lifetime = false;
                 for field in composite_fields {
                     let field_ty = self.register(name, field.type_(), query_name, module_info)?;
+                    if let CornucopiaType::Array { inner, .. } = field_ty.as_ref()
+                        && inner.via_base().is_some()
+                    {
+                        return Err(Error::ViaBaseArrayInComposite {
+                            name: inner.pg_ty().name().to_string(),
+                        });
+                    }
                     is_copy &= field_ty.is_copy();
                     is_params &= field_ty.is_params();
                     fields_use_lifetime |= uses_lifetime(&field_ty.brw_ty(false, true, &ctx));
@@ -886,8 +944,10 @@ pub(crate) mod error {
             name: String,
             base: String,
         },
-        #[error("domain `{name}` is mapped `via-base`, which arrays of it do not support")]
-        ViaBaseInArray {
+        #[error(
+            "domain `{name}` is mapped `via-base`, which arrays of it do not support in a composite"
+        )]
+        ViaBaseArrayInComposite {
             name: String,
         },
     }
@@ -1037,17 +1097,60 @@ mod tests {
             "vibe_sim::Imsi"
         );
         assert_eq!(
-            ty.sql_wrapped_field("value", false),
+            ty.sql_wrapped_field("value", false, false),
             "crate::AsBase::<vibe_sim::Imsi, str>::from_ref(value)"
         );
         assert_eq!(
-            ty.sql_wrapped_field("value", true),
+            ty.sql_wrapped_field("value", true, false),
             "crate::NullableAsBase::<vibe_sim::Imsi, str>::from_ref(value)"
         );
         assert_eq!(
-            ty.base_row_wrapper().as_deref(),
+            ty.base_row_wrapper(false).as_deref(),
             Some("crate::FromBase<vibe_sim::Imsi, String>")
         );
+    }
+
+    fn via_base_array() -> CornucopiaType {
+        let inner = register_via_base(Type::TEXT).unwrap();
+        CornucopiaType::Array {
+            pg_ty: Type::new(
+                "_imsi".to_string(),
+                100_005,
+                Kind::Array(inner.pg_ty().clone()),
+                "public".to_string(),
+            ),
+            inner,
+        }
+    }
+
+    #[test]
+    fn via_base_array_writes_each_element_through_its_base_type() {
+        let array = via_base_array();
+
+        assert_eq!(
+            array.sql_wrapped_field("value", false, true),
+            "crate::BaseArray::<_, crate::NullableAsBase::<vibe_sim::Imsi, str>>::from_ref(value)"
+        );
+    }
+
+    #[test]
+    fn via_base_array_reads_whole_and_owned() {
+        let array = via_base_array();
+        let ctx = GenCtx::new(ModCtx::Types, true);
+
+        assert_eq!(
+            array.base_row_wrapper(false).as_deref(),
+            Some("crate::FromBaseArray<vibe_sim::Imsi, String>")
+        );
+        assert_eq!(
+            array.base_row_wrapper(true).as_deref(),
+            Some("crate::NullableFromBaseArray<vibe_sim::Imsi, String>")
+        );
+        assert_eq!(
+            array.brw_ty(true, true, &ctx),
+            "Vec<Option<vibe_sim::Imsi>>"
+        );
+        assert_eq!(array.owning_call("value", true, true), "value");
     }
 
     #[test]

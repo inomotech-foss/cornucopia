@@ -440,8 +440,8 @@ fn gen_query_fn(
         .iter()
         .map(|idx| {
             let p = &param_field[*idx];
-            let held = if p.ty.via_base().is_some() {
-                p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable)
+            let held = if p.ty.writes_via_base() {
+                p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable, p.is_inner_nullable)
             } else {
                 p.ident.rs.clone()
             };
@@ -544,8 +544,12 @@ fn gen_query_fn(
             .iter()
             .map(|idx| {
                 let p = &param_field[*idx];
-                syn::parse_str::<syn::Expr>(&p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable))
-                    .unwrap()
+                syn::parse_str::<syn::Expr>(&p.ty.sql_wrapped_field(
+                    &p.ident.rs,
+                    p.is_nullable,
+                    p.is_inner_nullable,
+                ))
+                .unwrap()
             })
             .collect();
 

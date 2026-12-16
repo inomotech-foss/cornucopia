@@ -18,7 +18,10 @@ mod utils;
 pub use array_iterator::ArrayIterator;
 #[cfg(feature = "deadpool")]
 pub use deadpool_postgres;
-pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
+pub use domain::{
+    AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+    NullableFromBaseArray, NullableIntoBase,
+};
 pub use domain::{Domain, DomainArray};
 #[cfg(not(any(feature = "deadpool", feature = "wasm-async")))]
 pub use postgres;
@@ -28,4 +31,4 @@ pub use postgres::fallible_iterator;
 pub use tokio_postgres;
 #[cfg(any(feature = "deadpool", feature = "wasm-async"))]
 pub use tokio_postgres::fallible_iterator;
-pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
+pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};

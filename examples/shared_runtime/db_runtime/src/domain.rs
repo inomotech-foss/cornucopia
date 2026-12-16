@@ -1,6 +1,9 @@
 // This file was generated with `cornucopia`. Do not modify.
 
-use super::{type_traits::ArraySql, utils::escape_domain};
+use super::{
+    type_traits::{ArraySql, BaseValues},
+    utils::escape_domain,
+};
 use postgres_protocol::types::{ArrayDimension, array_to_sql};
 use postgres_types::{FromSql, IsNull, Kind, ToSql, Type, private::BytesMut};
 use std::{
@@ -166,6 +169,114 @@ where
         postgres_types::__to_sql_checked(self, ty, out)
     }
 }
+/// A wrapper above, made from a reference to the value it writes.
+pub trait BaseOf {
+    type Value;
+    fn of(value: &Self::Value) -> &Self;
+}
+impl<T: AsRef<B>, B: ?Sized> BaseOf for AsBase<T, B> {
+    type Value = T;
+    fn of(value: &T) -> &Self {
+        Self::from_ref(value)
+    }
+}
+impl<T: AsRef<B>, B: ?Sized> BaseOf for NullableAsBase<T, B> {
+    type Value = Option<T>;
+    fn of(value: &Option<T>) -> &Self {
+        Self::from_ref(value)
+    }
+}
+impl<T, B: for<'b> From<&'b T>> BaseOf for IntoBase<T, B> {
+    type Value = T;
+    fn of(value: &T) -> &Self {
+        Self::from_ref(value)
+    }
+}
+impl<T, B: for<'b> From<&'b T>> BaseOf for NullableIntoBase<T, B> {
+    type Value = Option<T>;
+    fn of(value: &Option<T>) -> &Self {
+        Self::from_ref(value)
+    }
+}
+/// Writes a collection of a `via-base` mapped domain as an array, each element through
+/// the wrapper `E`.
+#[repr(transparent)]
+pub struct BaseArray<A, E>(PhantomData<fn() -> E>, A);
+/// [`BaseArray`] for a nullable array.
+#[repr(transparent)]
+pub struct NullableBaseArray<A, E>(PhantomData<fn() -> E>, Option<A>);
+impl<A, E> BaseArray<A, E> {
+    from_ref!(A);
+}
+impl<A, E> NullableBaseArray<A, E> {
+    from_ref!(Option<A>);
+}
+impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.1.base_values().map(E::of))
+            .finish()
+    }
+}
+impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NullableBaseArray")
+            .field(&self.1.as_ref().map(BaseArray::<A, E>::from_ref))
+            .finish()
+    }
+}
+impl<A, E> ToSql for BaseArray<A, E>
+where
+    A: BaseValues<E::Value>,
+    E: BaseOf + ToSql + Debug,
+{
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        escape_domain_to_sql(ty, out, self.1.base_values().map(E::of))
+    }
+    fn accepts(ty: &Type) -> bool {
+        match *ty.kind() {
+            Kind::Array(ref member) => E::accepts(escape_domain(member)),
+            _ => false,
+        }
+    }
+    fn to_sql_checked(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        postgres_types::__to_sql_checked(self, ty, out)
+    }
+}
+impl<A, E> ToSql for NullableBaseArray<A, E>
+where
+    A: BaseValues<E::Value>,
+    E: BaseOf + ToSql + Debug,
+{
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        match self.1 {
+            Some(ref array) => BaseArray::<A, E>::from_ref(array).to_sql(ty, out),
+            None => Ok(IsNull::Yes),
+        }
+    }
+    fn accepts(ty: &Type) -> bool {
+        BaseArray::<A, E>::accepts(ty)
+    }
+    fn to_sql_checked(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        postgres_types::__to_sql_checked(self, ty, out)
+    }
+}
 /// Reads a value of a `via-base` mapped domain from the domain's base type `B`. A
 /// value the mapped type refuses is a decoding error.
 pub struct FromBase<T, B>(pub T, PhantomData<fn() -> B>);
@@ -183,6 +294,44 @@ where
     }
     fn accepts(ty: &Type) -> bool {
         B::accepts(escape_domain(ty))
+    }
+}
+/// Reads an array of a `via-base` mapped domain, converting each element through
+/// [`FromBase`]. An element the mapped type refuses is a decoding error.
+pub struct FromBaseArray<T, B>(pub Vec<T>, PhantomData<fn() -> B>);
+impl<'a, T, B> FromSql<'a> for FromBaseArray<T, B>
+where
+    FromBase<T, B>: FromSql<'a>,
+{
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        let elements = Vec::<FromBase<T, B>>::from_sql(ty, raw)?;
+        Ok(Self(
+            elements.into_iter().map(|element| element.0).collect(),
+            PhantomData,
+        ))
+    }
+    fn accepts(ty: &Type) -> bool {
+        Vec::<FromBase<T, B>>::accepts(ty)
+    }
+}
+/// [`FromBaseArray`] for an array with nullable elements.
+pub struct NullableFromBaseArray<T, B>(pub Vec<Option<T>>, PhantomData<fn() -> B>);
+impl<'a, T, B> FromSql<'a> for NullableFromBaseArray<T, B>
+where
+    FromBase<T, B>: FromSql<'a>,
+{
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        let elements = Vec::<Option<FromBase<T, B>>>::from_sql(ty, raw)?;
+        Ok(Self(
+            elements
+                .into_iter()
+                .map(|element| element.map(|element| element.0))
+                .collect(),
+            PhantomData,
+        ))
+    }
+    fn accepts(ty: &Type) -> bool {
+        Vec::<Option<FromBase<T, B>>>::accepts(ty)
     }
 }
 pub struct Domain<T: ToSql>(pub T);

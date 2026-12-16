@@ -603,7 +603,8 @@ fn struct_tosql(
     let write_ty: Vec<proc_macro2::TokenStream> = fields
         .iter()
         .map(|p| {
-            let s = p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable);
+            let s =
+                p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable, p.is_inner_nullable);
             if s.contains("::") || s.contains("(") {
                 syn::parse_str::<syn::Expr>(&s)
                     .unwrap_or_else(|e| panic!("Failed to parse '{s}': {e}"))
@@ -707,7 +708,7 @@ fn composite_fromsql(
         .zip(&read_idx)
         .map(|(p, idx)| {
             let read = quote!(postgres_types::private::read_value(fields[#idx].type_(), &mut out)?);
-            let Some(wrapper) = p.ty.base_row_wrapper() else {
+            let Some(wrapper) = p.ty.base_row_wrapper(false) else {
                 return read;
             };
             let wrapper = syn::parse_str::<syn::Type>(&wrapper).unwrap();
