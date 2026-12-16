@@ -10,6 +10,9 @@ publish = false
 [dependencies.iccid_type]
 path = "../iccid_type"
 
+[dependencies.plain_types]
+path = "../plain_types"
+
 [dependencies.postgres]
 version = "^0.19.13"
 optional = true

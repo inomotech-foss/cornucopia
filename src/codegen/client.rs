@@ -96,6 +96,7 @@ pub(crate) fn gen_lib(
 
             pub use #runtime::ArrayIterator;
             pub use #runtime::{Domain, DomainArray};
+            pub use #runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
             pub use #runtime::{ArraySql, BytesSql, IterSql, StringSql};
         },
         None => quote! {
@@ -108,6 +109,7 @@ pub(crate) fn gen_lib(
 
             pub use array_iterator::ArrayIterator;
             pub use domain::{Domain, DomainArray};
+            pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
             pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
         },
     };
@@ -148,6 +150,7 @@ pub(crate) fn gen_runtime_lib(config: &Config) -> proc_macro2::TokenStream {
 
         pub use array_iterator::ArrayIterator;
         pub use domain::{Domain, DomainArray};
+            pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
         pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};
     };
 
@@ -264,13 +267,220 @@ pub fn core_utils() -> proc_macro2::TokenStream {
 pub fn core_domain() -> proc_macro2::TokenStream {
     quote! {
         use postgres_protocol::types::{array_to_sql, ArrayDimension};
-        use postgres_types::{private::BytesMut, IsNull, Kind, ToSql, Type};
+        use postgres_types::{private::BytesMut, FromSql, IsNull, Kind, ToSql, Type};
         use std::{
             error::Error,
             fmt::{Debug, Formatter},
+            marker::PhantomData,
         };
 
         use super::{type_traits::ArraySql, utils::escape_domain};
+
+        /// Writes a value of a `via-base` mapped domain as the domain's base type `B`, lent
+        /// through `AsRef<B>`. Made from a reference, so a query can hold it as long as
+        /// the value it wraps.
+        #[repr(transparent)]
+        pub struct AsBase<T, B: ?Sized>(PhantomData<fn() -> *const B>, T);
+
+        /// [`AsBase`] for a nullable value.
+        #[repr(transparent)]
+        pub struct NullableAsBase<T, B: ?Sized>(PhantomData<fn() -> *const B>, Option<T>);
+
+        /// Writes a value of a `via-base` mapped domain as the domain's `Copy` base type
+        /// `B`, made through `From<&T>`.
+        #[repr(transparent)]
+        pub struct IntoBase<T, B>(PhantomData<fn() -> B>, T);
+
+        /// [`IntoBase`] for a nullable value.
+        #[repr(transparent)]
+        pub struct NullableIntoBase<T, B>(PhantomData<fn() -> B>, Option<T>);
+
+        // Each wrapper is `repr(transparent)` over what it is made from.
+        macro_rules! from_ref {
+            ($inner:ty) => {
+                pub fn from_ref(value: &$inner) -> &Self {
+                    unsafe { &*std::ptr::from_ref(value).cast::<Self>() }
+                }
+            };
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> AsBase<T, B> {
+            from_ref!(T);
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> NullableAsBase<T, B> {
+            from_ref!(Option<T>);
+        }
+
+        impl<T, B: for<'b> From<&'b T>> IntoBase<T, B> {
+            from_ref!(T);
+        }
+
+        impl<T, B: for<'b> From<&'b T>> NullableIntoBase<T, B> {
+            from_ref!(Option<T>);
+        }
+
+        impl<T: AsRef<B>, B: Debug + ?Sized> Debug for AsBase<T, B> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("AsBase").field(&self.1.as_ref()).finish()
+            }
+        }
+
+        impl<T: AsRef<B>, B: Debug + ?Sized> Debug for NullableAsBase<T, B> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("NullableAsBase")
+                    .field(&self.1.as_ref().map(AsRef::as_ref))
+                    .finish()
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T> + Debug> Debug for IntoBase<T, B> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("IntoBase").field(&B::from(&self.1)).finish()
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T> + Debug> Debug for NullableIntoBase<T, B> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("NullableIntoBase")
+                    .field(&self.1.as_ref().map(B::from))
+                    .finish()
+            }
+        }
+
+        impl<T, B> ToSql for AsBase<T, B>
+        where
+            T: AsRef<B> + Sync,
+            B: Debug + Sync + ?Sized + 'static,
+            for<'b> &'b B: ToSql,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                ToSql::to_sql(&self.1.as_ref(), escape_domain(ty), out)
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                <&'static B as ToSql>::accepts(escape_domain(ty))
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        impl<T, B> ToSql for NullableAsBase<T, B>
+        where
+            T: AsRef<B> + Sync,
+            B: Debug + Sync + ?Sized + 'static,
+            for<'b> &'b B: ToSql,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                match self.1 {
+                    Some(ref value) => AsBase::<T, B>::from_ref(value).to_sql(ty, out),
+                    None => Ok(IsNull::Yes),
+                }
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                AsBase::<T, B>::accepts(ty)
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        impl<T, B> ToSql for IntoBase<T, B>
+        where
+            T: Sync,
+            B: for<'b> From<&'b T> + ToSql,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                B::from(&self.1).to_sql(escape_domain(ty), out)
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                B::accepts(escape_domain(ty))
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        impl<T, B> ToSql for NullableIntoBase<T, B>
+        where
+            T: Sync,
+            B: for<'b> From<&'b T> + ToSql,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                match self.1 {
+                    Some(ref value) => IntoBase::<T, B>::from_ref(value).to_sql(ty, out),
+                    None => Ok(IsNull::Yes),
+                }
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                IntoBase::<T, B>::accepts(ty)
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        /// Reads a value of a `via-base` mapped domain from the domain's base type `B`. A
+        /// value the mapped type refuses is a decoding error.
+        pub struct FromBase<T, B>(pub T, PhantomData<fn() -> B>);
+
+        impl<'a, T, B> FromSql<'a> for FromBase<T, B>
+        where
+            B: FromSql<'a>,
+            T: TryFrom<B>,
+            T::Error: Into<Box<dyn Error + Sync + Send>>,
+        {
+            fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+                let base = B::from_sql(escape_domain(ty), raw)?;
+                T::try_from(base)
+                    .map(|value| Self(value, PhantomData))
+                    .map_err(Into::into)
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                B::accepts(escape_domain(ty))
+            }
+        }
 
         pub struct Domain<T: ToSql>(pub T);
 
@@ -1045,6 +1255,9 @@ mod tests {
         assert!(lib.contains("pub use db_runtime::client;"));
         assert!(lib.contains("pub use db_runtime::ArrayIterator;"));
         assert!(lib.contains("pub use db_runtime::{Domain, DomainArray};"));
+        assert!(lib.contains(
+            "pub use db_runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};"
+        ));
         assert!(lib.contains("pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};"));
 
         assert!(!lib.contains("mod type_traits;"));

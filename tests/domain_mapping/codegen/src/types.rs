@@ -241,3 +241,149 @@ impl<'a> postgres_types::ToSql for SimRefBorrowed {
         postgres_types::__to_sql_checked(self, ty, out)
     }
 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubscriptionInfo {
+    pub imsi: plain_types::Imsi,
+    pub priority: plain_types::Priority,
+}
+#[derive(Debug)]
+pub struct SubscriptionInfoBorrowed {
+    pub imsi: plain_types::Imsi,
+    pub priority: plain_types::Priority,
+}
+impl From<SubscriptionInfoBorrowed> for SubscriptionInfo {
+    fn from(SubscriptionInfoBorrowed { imsi, priority }: SubscriptionInfoBorrowed) -> Self {
+        Self {
+            imsi: imsi.into(),
+            priority: priority.into(),
+        }
+    }
+}
+impl<'a> postgres_types::FromSql<'a> for SubscriptionInfoBorrowed {
+    fn from_sql(
+        ty: &postgres_types::Type,
+        out: &'a [u8],
+    ) -> Result<SubscriptionInfoBorrowed, Box<dyn std::error::Error + Sync + Send>> {
+        let fields = match *ty.kind() {
+            postgres_types::Kind::Composite(ref fields) => fields,
+            _ => unreachable!(),
+        };
+        let mut out = out;
+        let num_fields = postgres_types::private::read_be_i32(&mut out)?;
+        if num_fields as usize != fields.len() {
+            return std::result::Result::Err(std::convert::Into::into(format!(
+                "invalid field count: {} vs {}",
+                num_fields,
+                fields.len()
+            )));
+        }
+        let _oid = postgres_types::private::read_be_i32(&mut out)?;
+        let imsi = {
+            let value: crate::FromBase<plain_types::Imsi, String> =
+                postgres_types::private::read_value(fields[0].type_(), &mut out)?;
+            value.0
+        };
+        let _oid = postgres_types::private::read_be_i32(&mut out)?;
+        let priority = {
+            let value: crate::FromBase<plain_types::Priority, i16> =
+                postgres_types::private::read_value(fields[1].type_(), &mut out)?;
+            value.0
+        };
+        Ok(SubscriptionInfoBorrowed { imsi, priority })
+    }
+    fn accepts(ty: &postgres_types::Type) -> bool {
+        ty.name() == "subscription_info" && ty.schema() == "public"
+    }
+}
+impl<'a> postgres_types::FromSql<'a> for SubscriptionInfo {
+    fn from_sql(
+        ty: &postgres_types::Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        <SubscriptionInfoBorrowed as postgres_types::FromSql<'a>>::from_sql(ty, raw).map(Self::from)
+    }
+    fn accepts(ty: &postgres_types::Type) -> bool {
+        <SubscriptionInfoBorrowed as postgres_types::FromSql<'a>>::accepts(ty)
+    }
+}
+impl<'a> postgres_types::ToSql for SubscriptionInfoBorrowed {
+    fn to_sql(
+        &self,
+        ty: &postgres_types::Type,
+        out: &mut postgres_types::private::BytesMut,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        let SubscriptionInfoBorrowed { imsi, priority } = self;
+        let fields = match *ty.kind() {
+            postgres_types::Kind::Composite(ref fields) => fields,
+            _ => unreachable!(),
+        };
+        out.extend_from_slice(&(fields.len() as i32).to_be_bytes());
+        for field in fields {
+            out.extend_from_slice(&field.type_().oid().to_be_bytes());
+            let base = out.len();
+            out.extend_from_slice(&[0; 4]);
+            let r = match field.name() {
+                "imsi" => postgres_types::ToSql::to_sql(
+                    crate::AsBase::<plain_types::Imsi, str>::from_ref(imsi),
+                    field.type_(),
+                    out,
+                ),
+                "priority" => postgres_types::ToSql::to_sql(
+                    crate::IntoBase::<plain_types::Priority, i16>::from_ref(priority),
+                    field.type_(),
+                    out,
+                ),
+                _ => unreachable!(),
+            };
+            let count = match r? {
+                postgres_types::IsNull::Yes => -1,
+                postgres_types::IsNull::No => {
+                    let len = out.len() - base - 4;
+                    if len > i32::MAX as usize {
+                        return Err(Into::into("value too large to transmit"));
+                    }
+                    len as i32
+                }
+            };
+            out[base..base + 4].copy_from_slice(&count.to_be_bytes());
+        }
+        Ok(postgres_types::IsNull::No)
+    }
+    fn accepts(ty: &postgres_types::Type) -> bool {
+        if ty.name() != "subscription_info" {
+            return false;
+        }
+        match *ty.kind() {
+            postgres_types::Kind::Composite(ref fields) => {
+                if fields.len() != 2 {
+                    return false;
+                }
+                fields.iter().all(|f| {
+                    match f.name() {
+                        "imsi" => {
+                            <crate::AsBase<
+                                plain_types::Imsi,
+                                str,
+                            > as postgres_types::ToSql>::accepts(f.type_())
+                        }
+                        "priority" => {
+                            <crate::IntoBase<
+                                plain_types::Priority,
+                                i16,
+                            > as postgres_types::ToSql>::accepts(f.type_())
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            _ => false,
+        }
+    }
+    fn to_sql_checked(
+        &self,
+        ty: &postgres_types::Type,
+        out: &mut postgres_types::private::BytesMut,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        postgres_types::__to_sql_checked(self, ty, out)
+    }
+}

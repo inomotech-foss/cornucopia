@@ -77,8 +77,8 @@ pub struct PreparedField {
     pub(crate) attributes: Vec<String>,          // Custom field attributes
     pub(crate) attributes_borrowed: Vec<String>, // Custom field attributes for borrowed structs
     pub(crate) nested_nullability: std::collections::HashMap<String, bool>, // Field name -> nullable
-    /// Set for a `col: domain_name` row override: the `crate::types::*RowValue` wrapper to
-    /// extract this field through, instead of extracting `ty` directly.
+    /// Set for a `col: domain_name` row override: the `FromSql` wrapper to extract this field
+    /// through, instead of extracting `ty` directly.
     pub(crate) domain_row_wrapper: Option<String>,
 }
 
@@ -662,15 +662,11 @@ fn prepare_query(
             // instead of the column's reported (always base) type, since that is the only way
             // to recover a domain in row position.
             let (ty, domain_row_wrapper) = if let Some(domain_override) = domain_override {
-                let ty = registrar.resolve_row_domain_override(
+                let (ty, wrapper) = registrar.resolve_row_domain_override(
                     client,
                     &domain_override.value,
                     col_ty,
                 )?;
-                let wrapper = format!(
-                    "crate::types::{}",
-                    type_registrar::domain_row_wrapper_name(&domain_override.value)
-                );
                 (ty, Some(wrapper))
             } else {
                 (

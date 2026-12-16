@@ -9,5 +9,7 @@ publish = false
 codegen = { path = "codegen", package = "domain_mapping_codegen" }
 # The mapped type
 iccid_type = { path = "iccid_type" }
+# The `via-base` mapped types
+plain_types = { path = "plain_types" }
 # rust-postgres interaction
 postgres = "0.19.9"

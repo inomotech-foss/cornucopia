@@ -126,14 +126,14 @@ impl PreparedField {
     }
 
     /// Code to read this field from a row at `idx`. A `col: domain_name` row override reads
-    /// through its `crate::types::*RowValue` wrapper instead of the field's own type, since
-    /// PostgreSQL always reports a domain-typed column as its base type.
+    /// through its `FromSql` wrapper instead of the field's own type, since PostgreSQL always
+    /// reports a domain-typed column as its base type.
     pub fn row_extract(&self, idx: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         let Some(wrapper) = &self.domain_row_wrapper else {
             return quote!(row.try_get(#idx)?);
         };
 
-        let wrapper = syn::parse_str::<syn::Path>(wrapper).unwrap();
+        let wrapper = syn::parse_str::<syn::Type>(wrapper).unwrap();
         if self.is_nullable {
             quote!(row.try_get::<_, Option<#wrapper>>(#idx)?.map(|w| w.0))
         } else {

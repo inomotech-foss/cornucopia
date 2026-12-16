@@ -93,6 +93,13 @@ pub(crate) struct ErrorTest {
     /// `types.domains` entries, for tests covering domain-mapping config errors
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub(crate) domains: std::collections::HashMap<String, String>,
+    /// `types.domains` entries mapped `via-base`
+    #[serde(
+        default,
+        rename = "via-base-domains",
+        skip_serializing_if = "std::collections::HashMap::is_empty"
+    )]
+    pub(crate) via_base_domains: std::collections::HashMap<String, String>,
     pub(crate) error: String,
 }
 
@@ -104,6 +111,9 @@ impl From<&ErrorTest> for Config {
             .derive_traits(vec!["serde::Serialize".to_string()]);
         for (domain, rust_type) in &error_test.domains {
             builder = builder.add_domain_mapping(domain.clone(), rust_type.clone());
+        }
+        for (domain, rust_type) in &error_test.via_base_domains {
+            builder = builder.add_domain_mapping_via_base(domain.clone(), rust_type.clone());
         }
         builder.build()
     }

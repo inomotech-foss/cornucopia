@@ -151,6 +151,49 @@ impl Default for Config {
     }
 }
 
+/// The Rust type a domain maps to, and how values cross to PostgreSQL.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(from = "DomainMappingToml")]
+pub struct DomainMapping {
+    pub rust_type: String,
+    /// Converts through the domain's base type instead of requiring `ToSql`/`FromSql` on
+    /// `rust_type`. Writing borrows the base value through `AsRef<B>`, where `B` is `str` for a
+    /// text base, `[u8]` for `bytea` and the base's own Rust type otherwise. Reading decodes
+    /// the base type and converts it through `TryFrom<B::Owned>`, so a value that fails the
+    /// type's own checks is a decoding error.
+    pub via_base: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum DomainMappingToml {
+    Simple(String),
+    Detailed {
+        #[serde(rename = "type")]
+        rust_type: String,
+        #[serde(default, rename = "via-base")]
+        via_base: bool,
+    },
+}
+
+impl From<DomainMappingToml> for DomainMapping {
+    fn from(toml: DomainMappingToml) -> Self {
+        match toml {
+            DomainMappingToml::Simple(rust_type) => Self {
+                rust_type,
+                via_base: false,
+            },
+            DomainMappingToml::Detailed {
+                rust_type,
+                via_base,
+            } => Self {
+                rust_type,
+                via_base,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum StaticFile {
@@ -196,12 +239,13 @@ pub struct Types {
     /// that default: generated parameter structs take the mapped type by reference and row
     /// structs return it by value, instead of the base type.
     ///
-    /// The named type is used as-is, so it must implement `postgres_types::ToSql` and
-    /// `FromSql` such that it accepts the domain itself, not its base type (typically by
+    /// A plain mapping uses the named type as-is, so it must implement `postgres_types::ToSql`
+    /// and `FromSql` such that it accepts the domain itself, not its base type (typically by
     /// matching `postgres_types::Kind::Domain` in `accepts` rather than the base type's
-    /// `Kind::Simple`/etc). Cornucopia does not wrap it, unlike the unmapped fallback.
+    /// `Kind::Simple`/etc). A `via-base` mapping instead converts through the base type, so
+    /// the named type needs no PostgreSQL traits at all: see [`DomainMapping`].
     #[serde(default)]
-    pub domains: HashMap<String, String>,
+    pub domains: HashMap<String, DomainMapping>,
     /// Mapping for custom postgres types (eg. domains, enums, etc) to derive traits
     /// Deprecated: use `custom` instead
     #[serde(rename = "type-traits-mapping", default)]
@@ -531,10 +575,29 @@ impl ConfigBuilder {
         domain: impl Into<String>,
         rust_type: impl Into<String>,
     ) -> Self {
-        self.config
-            .types
-            .domains
-            .insert(domain.into(), rust_type.into());
+        self.config.types.domains.insert(
+            domain.into(),
+            DomainMapping {
+                rust_type: rust_type.into(),
+                via_base: false,
+            },
+        );
+        self
+    }
+
+    /// Map a domain's name to a Rust type that converts through the domain's base type
+    pub fn add_domain_mapping_via_base(
+        mut self,
+        domain: impl Into<String>,
+        rust_type: impl Into<String>,
+    ) -> Self {
+        self.config.types.domains.insert(
+            domain.into(),
+            DomainMapping {
+                rust_type: rust_type.into(),
+                via_base: true,
+            },
+        );
         self
     }
 
@@ -681,8 +744,34 @@ iccid = "vibe_sim::Iccid"
         let config = Config::from_file(tmpfile.path()).unwrap();
 
         assert_eq!(
-            config.types.domains.get("iccid").map(String::as_str),
-            Some("vibe_sim::Iccid")
+            config.types.domains.get("iccid"),
+            Some(&DomainMapping {
+                rust_type: "vibe_sim::Iccid".into(),
+                via_base: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_via_base_domain_mapping_is_parsed_from_a_table() {
+        let toml_content = r#"
+queries = "db/queries"
+
+[types.domains]
+iccid = { type = "vibe_sim::Iccid", via-base = true }
+"#;
+
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        tmpfile.write_all(toml_content.as_bytes()).unwrap();
+
+        let config = Config::from_file(tmpfile.path()).unwrap();
+
+        assert_eq!(
+            config.types.domains.get("iccid"),
+            Some(&DomainMapping {
+                rust_type: "vibe_sim::Iccid".into(),
+                via_base: true,
+            })
         );
     }
 

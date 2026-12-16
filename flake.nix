@@ -23,7 +23,7 @@
           pname = "cornucopia";
           inherit (manifest.package) version;
           src = self;
-          cargoHash = "sha256-sQUrIGUzOgoPkh0x2+RljOHvm1Vz4TRB7/c5Oz01RE4=";
+          cargoHash = "sha256-gEihDRLGSoxlItQrpE2Ih8A219rhvLNfKYfIc+5Pl78=";
 
           # The test suite starts PostgreSQL in Docker, which is unavailable
           # in the Nix build sandbox.

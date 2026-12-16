@@ -8,6 +8,7 @@ mod utils;
 pub use array_iterator::ArrayIterator;
 #[cfg(feature = "deadpool")]
 pub use deadpool_postgres;
+pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
 pub use domain::{Domain, DomainArray};
 pub use tokio_postgres;
 pub use tokio_postgres::fallible_iterator;
