@@ -6,7 +6,7 @@ use postgres_types::{Kind, Type};
 
 use crate::{
     codegen::{DependencyAnalysis, GenCtx, ModCtx, idx_char},
-    config::{Config, TypeMapping},
+    config::{Config, DomainMapping, TypeMapping},
     parser::Span,
     read_queries::ModuleInfo,
     utils::SchemaKey,
@@ -52,6 +52,8 @@ pub(crate) enum CornucopiaType {
         /// The borrowed counterpart type name, with explicit lifetime (e.g., `MyType<'a>`)
         borrowed_name: Option<String>,
         is_copy: bool,
+        /// Set for a `via-base` domain mapping: values cross through the base type.
+        via_base: Option<BaseConversion>,
     },
     Array {
         pg_ty: Type,
@@ -72,7 +74,110 @@ pub(crate) enum CornucopiaType {
     },
 }
 
+/// The base type a `via-base` mapped domain converts through.
+#[derive(PartialEq, Eq, Debug, Clone)]
+pub(crate) struct BaseConversion {
+    /// What the mapped type lends through `AsRef`, such as `str`, or for a `Copy` base the
+    /// base type made with `From<&T>`.
+    pub borrowed: String,
+    /// What the mapped type is built from through `TryFrom`, such as `String`.
+    pub owned: String,
+    /// Whether the base is `Copy` and written by value rather than lent.
+    pub by_value: bool,
+}
+
+impl BaseConversion {
+    /// The conversion for a domain over `base`, or `None` when its Rust type has no plain
+    /// borrowed and owned form to convert through.
+    fn of(base: &Type) -> Option<Self> {
+        let (rust_name, is_copy) = simple_rust_type(base)?;
+        let (borrowed, owned, by_value) = match rust_name {
+            "String" => ("str", "String", false),
+            "Vec<u8>" => ("[u8]", "Vec<u8>", false),
+            _ if is_copy => (rust_name, rust_name, true),
+            _ => return None,
+        };
+        Some(Self {
+            borrowed: borrowed.to_string(),
+            owned: owned.to_string(),
+            by_value,
+        })
+    }
+}
+
+impl BaseConversion {
+    /// The runtime wrapper that writes the mapped type as its base.
+    fn writer(&self) -> &'static str {
+        if self.by_value { "IntoBase" } else { "AsBase" }
+    }
+}
+
+/// The Rust type a simple PostgreSQL type reads as, and whether it is `Copy`.
+fn simple_rust_type(ty: &Type) -> Option<(&'static str, bool)> {
+    Some(match *ty {
+        Type::BOOL => ("bool", true),
+        Type::CHAR => ("i8", true),
+        Type::INT2 => ("i16", true),
+        Type::INT4 => ("i32", true),
+        Type::INT8 => ("i64", true),
+        Type::FLOAT4 => ("f32", true),
+        Type::FLOAT8 => ("f64", true),
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => ("String", false),
+        Type::BYTEA => ("Vec<u8>", false),
+        Type::TIMESTAMP => ("chrono::NaiveDateTime", true),
+        Type::TIMESTAMPTZ => ("chrono::DateTime<chrono::FixedOffset>", true),
+        Type::DATE => ("chrono::NaiveDate", true),
+        Type::TIME => ("chrono::NaiveTime", true),
+        Type::JSON | Type::JSONB => ("serde_json::Value", false),
+        Type::UUID => ("uuid::Uuid", true),
+        Type::INET => ("std::net::IpAddr", true),
+        Type::MACADDR => ("eui48::MacAddress", true),
+        Type::NUMERIC => ("rust_decimal::Decimal", true),
+        ref ty
+            if (ty.name() == "citext"
+                || ty.name() == "ltree"
+                || ty.name() == "lquery"
+                || ty.name() == "ltxtquery") =>
+        {
+            ("String", false)
+        }
+        _ => return None,
+    })
+}
+
 impl CornucopiaType {
+    /// How a `via-base` mapped domain converts, or `None` for any other type.
+    pub(crate) fn via_base(&self) -> Option<&BaseConversion> {
+        match self {
+            CornucopiaType::Simple { via_base, .. } => via_base.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::sql_wrapped`] for a field that may be nullable. A `via-base` mapped domain
+    /// writes through `crate::AsBase`, or `crate::IntoBase` for a `Copy` base, each with a
+    /// `Nullable` twin. Both are made from the reference, so a query may hold them.
+    pub(crate) fn sql_wrapped_field(&self, name: &str, is_nullable: bool) -> String {
+        let (CornucopiaType::Simple { rust_name, .. }, Some(base)) = (self, self.via_base()) else {
+            return self.sql_wrapped(name);
+        };
+        let nullable = if is_nullable { "Nullable" } else { "" };
+        format!(
+            "crate::{nullable}{}::<{rust_name}, {}>::from_ref({name})",
+            base.writer(),
+            base.borrowed
+        )
+    }
+
+    /// The `FromSql` wrapper a `via-base` mapped domain reads through, or `None` for any
+    /// other type.
+    pub(crate) fn base_row_wrapper(&self) -> Option<String> {
+        let (CornucopiaType::Simple { rust_name, .. }, Some(base)) = (self, self.via_base()) else {
+            return None;
+        };
+        Some(format!("crate::FromBase<{rust_name}, {}>", base.owned))
+    }
+
     /// Is this type need a generic lifetime
     pub fn is_ref(&self) -> bool {
         match self {
@@ -150,6 +255,11 @@ impl CornucopiaType {
     /// Wrap type to escape domains when writing to sql
     pub(crate) fn accept_to_sql(&self, ctx: &GenCtx) -> String {
         match self {
+            CornucopiaType::Simple {
+                rust_name,
+                via_base: Some(base),
+                ..
+            } => format!("crate::{}::<{rust_name}, {}>", base.writer(), base.borrowed),
             CornucopiaType::Domain { inner, .. } => {
                 format!("crate::Domain::<{}>", inner.accept_to_sql(ctx))
             }
@@ -431,7 +541,9 @@ impl TypeRegistrar {
     }
 
     /// Resolves a `col: domain_name` row override into the `CornucopiaType` its field should
-    /// use, and records that the domain needs a row-decode wrapper generated.
+    /// use and the `FromSql` wrapper to read it through. A plain mapping needs a row-decode
+    /// wrapper generated, which this records. A `via-base` mapping reads through
+    /// `crate::FromBase`.
     ///
     /// `col_ty` is the type PostgreSQL actually reported for the column (always the domain's
     /// base type, per the `types.domains` doc comment): see `resolve_row_domain_override` for
@@ -441,15 +553,19 @@ impl TypeRegistrar {
         client: &tokio_postgres::Client,
         domain_name: &str,
         col_ty: &Type,
-    ) -> Result<Rc<CornucopiaType>, Error> {
+    ) -> Result<(Rc<CornucopiaType>, String), Error> {
         let ty = self::row_domain_override_type(client, &self.config, domain_name, col_ty)?;
+        if let Some(wrapper) = ty.base_row_wrapper() {
+            return Ok((Rc::new(ty), wrapper));
+        }
         let CornucopiaType::Simple { rust_name, .. } = &ty else {
             unreachable!("resolve_row_domain_override always returns CornucopiaType::Simple")
         };
         self.domain_row_overrides
             .entry(domain_name.to_string())
             .or_insert_with(|| rust_name.clone());
-        Ok(Rc::new(ty))
+        let wrapper = format!("crate::types::{}", domain_row_wrapper_name(domain_name));
+        Ok((Rc::new(ty), wrapper))
     }
 
     fn resolve_type(
@@ -485,6 +601,11 @@ impl TypeRegistrar {
                 let inner = self
                     .register(name, inner_ty, query_name, module_info)?
                     .clone();
+                if inner.via_base().is_some() {
+                    return Err(Error::ViaBaseInArray {
+                        name: inner_ty.name().to_string(),
+                    });
+                }
                 self.insert(ty, || CornucopiaType::Array {
                     pg_ty: ty.clone(),
                     inner: inner.clone(),
@@ -513,47 +634,20 @@ impl TypeRegistrar {
                 self.insert(ty, || custom(ty, is_copy, is_params, has_lifetime))
             }
             Kind::Simple => {
-                let (rust_name, is_copy) = match *ty {
-                    Type::BOOL => ("bool", true),
-                    Type::CHAR => ("i8", true),
-                    Type::INT2 => ("i16", true),
-                    Type::INT4 => ("i32", true),
-                    Type::INT8 => ("i64", true),
-                    Type::FLOAT4 => ("f32", true),
-                    Type::FLOAT8 => ("f64", true),
-                    Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => ("String", false),
-                    Type::BYTEA => ("Vec<u8>", false),
-                    Type::TIMESTAMP => ("chrono::NaiveDateTime", true),
-                    Type::TIMESTAMPTZ => ("chrono::DateTime<chrono::FixedOffset>", true),
-                    Type::DATE => ("chrono::NaiveDate", true),
-                    Type::TIME => ("chrono::NaiveTime", true),
-                    Type::JSON | Type::JSONB => ("serde_json::Value", false),
-                    Type::UUID => ("uuid::Uuid", true),
-                    Type::INET => ("std::net::IpAddr", true),
-                    Type::MACADDR => ("eui48::MacAddress", true),
-                    Type::NUMERIC => ("rust_decimal::Decimal", true),
-                    ref ty
-                        if (ty.name() == "citext"
-                            || ty.name() == "ltree"
-                            || ty.name() == "lquery"
-                            || ty.name() == "ltxtquery") =>
-                    {
-                        ("String", false)
-                    }
-                    _ => {
-                        return Err(Error::UnsupportedPostgresType {
-                            src: module_info.clone().into(),
-                            query: query_name.span,
-                            col_name: name.to_string(),
-                            col_ty: ty.to_string(),
-                        });
-                    }
+                let Some((rust_name, is_copy)) = simple_rust_type(ty) else {
+                    return Err(Error::UnsupportedPostgresType {
+                        src: module_info.clone().into(),
+                        query: query_name.span,
+                        col_name: name.to_string(),
+                        col_ty: ty.to_string(),
+                    });
                 };
                 self.insert(ty, || CornucopiaType::Simple {
                     pg_ty: ty.clone(),
                     rust_name: rust_name.to_string(),
                     borrowed_name: None,
                     is_copy,
+                    via_base: None,
                 })
             }
             _ => {
@@ -583,33 +677,38 @@ impl TypeRegistrar {
         // check if there's a user-defined mapping first
         let mapping_result = if let Some(mapping) = self.config.get_type_mapping(ty) {
             match mapping {
-                TypeMapping::Simple(name) => Some((name.to_string(), None, true)),
+                TypeMapping::Simple(name) => Some((name.to_string(), None, true, None)),
                 TypeMapping::Detailed {
                     rust_type,
                     borrowed_type,
                     is_copy,
                     ..
-                } => Some((rust_type.to_string(), borrowed_type.clone(), *is_copy)),
+                } => Some((rust_type.to_string(), borrowed_type.clone(), *is_copy, None)),
             }
         } else if let Kind::Domain(_) = ty.kind() {
             // A domain-specific mapping overrides the default of transparently falling
-            // back to the base type. The mapped type is used as-is (not wrapped), so it
-            // has to accept the domain itself; see the `types.domains` doc comment.
-            self.config
-                .types
-                .domains
-                .get(ty.name())
-                .map(|rust_type| (rust_type.clone(), None, false))
+            // back to the base type. A plain mapping is used as-is (not wrapped), so it has
+            // to accept the domain itself; see the `types.domains` doc comment.
+            match self.config.types.domains.get(ty.name()) {
+                Some(mapping) => Some((
+                    mapping.rust_type.clone(),
+                    None,
+                    false,
+                    via_base_of(ty, mapping)?,
+                )),
+                None => None,
+            }
         } else {
             None
         };
 
-        if let Some((rust_name, borrowed_name, is_copy)) = mapping_result {
+        if let Some((rust_name, borrowed_name, is_copy, via_base)) = mapping_result {
             return Ok(self.insert(ty, || CornucopiaType::Simple {
                 pg_ty: ty.clone(),
                 rust_name,
                 borrowed_name,
                 is_copy,
+                via_base,
             }));
         }
 
@@ -687,7 +786,7 @@ fn row_domain_override_type(
     domain_name: &str,
     col_ty: &Type,
 ) -> Result<CornucopiaType, Error> {
-    let Some(rust_type) = config.types.domains.get(domain_name) else {
+    let Some(mapping) = config.types.domains.get(domain_name) else {
         return Err(Error::DomainOverrideNotMapped {
             name: domain_name.to_string(),
         });
@@ -715,11 +814,28 @@ fn row_domain_override_type(
         // Keep the real domain `Type` (`Kind::Domain`, not `col_ty`'s base kind) so the
         // `Type::TEXT`/`BYTEA`/etc special cases in `brw_ty`/`is_ref` don't fire for it: those
         // key off `pg_ty` alone and would otherwise force e.g. `&str` regardless of `rust_name`.
+        via_base: via_base_of(&domain_ty, mapping)?,
         pg_ty: domain_ty,
-        rust_name: rust_type.clone(),
+        rust_name: mapping.rust_type.clone(),
         borrowed_name: None,
         is_copy: false,
     })
+}
+
+/// The base conversion of `domain` when `mapping` asks for one.
+fn via_base_of(domain: &Type, mapping: &DomainMapping) -> Result<Option<BaseConversion>, Error> {
+    if !mapping.via_base {
+        return Ok(None);
+    }
+    let Kind::Domain(base) = domain.kind() else {
+        unreachable!("`{}` is validated to be a domain", domain.name())
+    };
+    BaseConversion::of(base)
+        .map(Some)
+        .ok_or_else(|| Error::ViaBaseUnsupportedBase {
+            name: domain.name().to_string(),
+            base: base.name().to_string(),
+        })
 }
 
 /// Name of the `FromSql` wrapper generated in `types.rs` for a domain used through a row
@@ -763,6 +879,17 @@ pub(crate) mod error {
             expected_base: String,
             actual: String,
         },
+        #[error(
+            "domain `{name}` is mapped `via-base`, but its base type `{base}` has no plain borrowed and owned Rust form to convert through"
+        )]
+        ViaBaseUnsupportedBase {
+            name: String,
+            base: String,
+        },
+        #[error("domain `{name}` is mapped `via-base`, which arrays of it do not support")]
+        ViaBaseInArray {
+            name: String,
+        },
     }
 }
 
@@ -779,6 +906,7 @@ mod tests {
             rust_name: rust_name.into(),
             borrowed_name: borrowed_name.map(Into::into),
             is_copy,
+            via_base: None,
         }
     }
 
@@ -880,6 +1008,76 @@ mod tests {
         );
         assert!(!ty.is_copy());
         assert_eq!(ty.sql_wrapped("value"), "value");
+    }
+
+    fn register_via_base(base: Type) -> Result<Rc<CornucopiaType>, Error> {
+        let config = Config::builder()
+            .add_domain_mapping_via_base("imsi", "vibe_sim::Imsi")
+            .build();
+        let mut registrar = TypeRegistrar::new(config);
+        let domain = Type::new(
+            "imsi".to_string(),
+            100_004,
+            Kind::Domain(base),
+            "public".to_string(),
+        );
+        registrar
+            .register("imsi", &domain, &dummy_span("q"), &dummy_module_info())
+            .cloned()
+    }
+
+    /// A `via-base` mapping keeps the mapped type in the generated API, and crosses to
+    /// PostgreSQL through the base type's borrowed and owned forms.
+    #[test]
+    fn via_base_domain_converts_through_its_base_type() {
+        let ty = register_via_base(Type::TEXT).unwrap();
+
+        assert_eq!(
+            ty.own_ty(false, &GenCtx::new(ModCtx::Types, true)),
+            "vibe_sim::Imsi"
+        );
+        assert_eq!(
+            ty.sql_wrapped_field("value", false),
+            "crate::AsBase::<vibe_sim::Imsi, str>::from_ref(value)"
+        );
+        assert_eq!(
+            ty.sql_wrapped_field("value", true),
+            "crate::NullableAsBase::<vibe_sim::Imsi, str>::from_ref(value)"
+        );
+        assert_eq!(
+            ty.base_row_wrapper().as_deref(),
+            Some("crate::FromBase<vibe_sim::Imsi, String>")
+        );
+    }
+
+    #[test]
+    fn via_base_over_bytea_and_copy_types_picks_their_forms() {
+        let bytes = register_via_base(Type::BYTEA).unwrap();
+        let number = register_via_base(Type::INT2).unwrap();
+
+        assert_eq!(
+            bytes
+                .via_base()
+                .map(|b| (b.borrowed.as_str(), b.owned.as_str())),
+            Some(("[u8]", "Vec<u8>"))
+        );
+        assert_eq!(
+            number
+                .via_base()
+                .map(|b| (b.borrowed.as_str(), b.owned.as_str())),
+            Some(("i16", "i16"))
+        );
+    }
+
+    #[test]
+    fn via_base_over_json_is_refused() {
+        let refused = register_via_base(Type::JSONB);
+
+        assert!(matches!(
+            refused,
+            Err(Error::ViaBaseUnsupportedBase { ref name, ref base })
+                if name == "imsi" && base == "jsonb"
+        ));
     }
 
     /// Mapping one domain must not affect an unrelated, unmapped one.

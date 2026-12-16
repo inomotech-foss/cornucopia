@@ -273,6 +273,19 @@ Unlike the base-type fallback, a mapped domain is **not** wrapped by Cornucopia.
 Every key in `types.domains` must name a domain that exists in your schema; codegen fails with a clear error if it doesn't.
 ~~~
 
+### Converting through the base type
+
+A mapping can instead convert through the domain's base type, so the mapped type needs no PostgreSQL traits at all:
+
+```toml
+[types.domains]
+iccid = { type = "vibe_sim::Iccid", via-base = true }
+```
+
+Writing lends the value as the base type through `AsRef<str>` for a text base and `AsRef<[u8]>` for `bytea`. A `Copy` base such as `integer` or `uuid` is written by value through `From<&T>` on the base's Rust type. Reading builds the value from the base type through `TryFrom<String>`, `TryFrom<Vec<u8>>` or `TryFrom` of the `Copy` base. A stored value that `TryFrom` refuses is a decoding error, so the type's own checks also hold for what it reads.
+
+This works for parameters, row column overrides and composite fields. Codegen refuses it for an array of the domain, and for a base type without a plain borrowed and owned form, such as `jsonb`.
+
 ### Row column overrides
 
 PostgreSQL never reports a plain result column as a domain: `SELECT iccid FROM sims` always describes that column as `text`, the `iccid` domain's base type, even though the table declares it as `iccid`. This is a PostgreSQL limitation, not a Cornucopia one, and it applies to any expression in a `SELECT` list, not just bare columns. A domain nested inside a composite value is unaffected (its member types come from the composite's own definition, not from the query's result description), which is why parameters and composite fields don't need this.

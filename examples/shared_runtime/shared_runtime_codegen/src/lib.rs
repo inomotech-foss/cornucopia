@@ -13,6 +13,7 @@ pub mod types;
 pub use db_runtime::ArrayIterator;
 pub use db_runtime::client;
 pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};
+pub use db_runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
 pub use db_runtime::{Domain, DomainArray};
 #[cfg(feature = "deadpool")]
 pub use deadpool_postgres;

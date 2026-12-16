@@ -37,3 +37,22 @@ CREATE TABLE sim_batches (
     id serial PRIMARY KEY,
     iccids iccid[] NOT NULL
 );
+
+-- Mapped `via-base`: the Rust types implement no PostgreSQL traits and convert through the
+-- base type instead.
+CREATE DOMAIN imsi AS text CHECK (value ~ '^[0-9]{15}$');
+
+CREATE DOMAIN priority AS smallint;
+
+CREATE TYPE subscription_info AS (
+    imsi imsi,
+    priority priority
+);
+
+CREATE TABLE subscriptions (
+    id serial PRIMARY KEY,
+    imsi imsi NOT NULL,
+    spare imsi,
+    priority priority NOT NULL,
+    info subscription_info
+);

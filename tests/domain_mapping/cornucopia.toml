@@ -8,6 +8,9 @@ publish = false
 
 [manifest.dependencies]
 iccid_type = { path = "../iccid_type" }
+plain_types = { path = "../plain_types" }
 
 [types.domains]
 iccid = "iccid_type::Iccid"
+imsi = { type = "plain_types::Imsi", via-base = true }
+priority = { type = "plain_types::Priority", via-base = true }

@@ -241,6 +241,11 @@ fn gen_custom_type(
                 .map(|p| syn::parse_str::<syn::Type>(&p.own_struct(ctx)).unwrap())
                 .collect();
 
+            // The derive reads each field through its own `FromSql`, which a `via-base` mapped
+            // domain does not have. Such a composite decodes through its borrowed form instead,
+            // and drops the derive's `postgres` attributes with the derive.
+            let via_base = fields.iter().any(|f| f.ty.via_base().is_some());
+
             // Generate field attributes if any
             let fields_with_attrs = fields
                 .iter()
@@ -248,6 +253,11 @@ fn gen_custom_type(
                 .zip(fields_ty.iter())
                 .zip(fields_original_name.iter())
                 .map(|(((field, name), ty), original_name)| {
+                    let pg_name = if via_base {
+                        quote!()
+                    } else {
+                        quote!(#[postgres(name = #original_name)])
+                    };
                     let field_attrs = field
                         .attributes
                         .iter()
@@ -259,12 +269,12 @@ fn gen_custom_type(
 
                     if field_attrs.is_empty() {
                         quote! {
-                            #[postgres(name = #original_name)]
+                            #pg_name
                             pub #name: #ty
                         }
                     } else {
                         quote! {
-                            #[postgres(name = #original_name)]
+                            #pg_name
                             #(#[#field_attrs])*
                             pub #name: #ty
                         }
@@ -272,10 +282,18 @@ fn gen_custom_type(
                 })
                 .collect::<Vec<_>>();
 
+            let (derive_fromsql, struct_pg_name) = if via_base {
+                (quote!(), quote!())
+            } else {
+                (
+                    quote!(postgres_types::FromSql,),
+                    quote!(#[postgres(name = #name_lit)]),
+                )
+            };
             let struct_def = quote! {
                 #(#[#type_attrs])*
-                #[derive(Debug, postgres_types::FromSql, #copy_attr Clone, PartialEq #(,#trait_attrs)*)]
-                #[postgres(name = #name_lit)]
+                #[derive(Debug, #derive_fromsql #copy_attr Clone, PartialEq #(,#trait_attrs)*)]
+                #struct_pg_name
                 pub struct #struct_name_ident {
                     #(#fields_with_attrs,)*
                 }
@@ -350,6 +368,25 @@ fn gen_custom_type(
 
                 let fromsql_impl =
                     composite_fromsql(struct_name, fields, name, schema, *has_lifetime);
+                let owned_fromsql = if via_base {
+                    quote! {
+                        impl<'a> postgres_types::FromSql<'a> for #struct_name_ident {
+                            fn from_sql(
+                                ty: &postgres_types::Type,
+                                raw: &'a [u8],
+                            ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+                                <#struct_name_borrowed_ident #lifetime as postgres_types::FromSql<'a>>::from_sql(ty, raw)
+                                    .map(Self::from)
+                            }
+
+                            fn accepts(ty: &postgres_types::Type) -> bool {
+                                <#struct_name_borrowed_ident #lifetime as postgres_types::FromSql<'a>>::accepts(ty)
+                            }
+                        }
+                    }
+                } else {
+                    quote!()
+                };
 
                 let params_struct = if !is_params {
                     let fields_ty: Vec<_> = fields
@@ -413,6 +450,7 @@ fn gen_custom_type(
                     #struct_def
                     #borrowed_struct
                     #fromsql_impl
+                    #owned_fromsql
                     #params_struct
                     #tosql_impl
                 }
@@ -565,7 +603,7 @@ fn struct_tosql(
     let write_ty: Vec<proc_macro2::TokenStream> = fields
         .iter()
         .map(|p| {
-            let s = p.ty.sql_wrapped(&p.ident.rs);
+            let s = p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable);
             if s.contains("::") || s.contains("(") {
                 syn::parse_str::<syn::Expr>(&s)
                     .unwrap_or_else(|e| panic!("Failed to parse '{s}': {e}"))
@@ -663,6 +701,29 @@ fn composite_fromsql(
     has_lifetime: bool,
 ) -> proc_macro2::TokenStream {
     let read_idx: Vec<_> = (0..fields.len()).map(syn::Index::from).collect();
+    // A `via-base` mapped domain reads through `crate::FromBase` and unwraps.
+    let read_values: Vec<_> = fields
+        .iter()
+        .zip(&read_idx)
+        .map(|(p, idx)| {
+            let read = quote!(postgres_types::private::read_value(fields[#idx].type_(), &mut out)?);
+            let Some(wrapper) = p.ty.base_row_wrapper() else {
+                return read;
+            };
+            let wrapper = syn::parse_str::<syn::Type>(&wrapper).unwrap();
+            if p.is_nullable {
+                quote!({
+                    let value: Option<#wrapper> = #read;
+                    value.map(|v| v.0)
+                })
+            } else {
+                quote!({
+                    let value: #wrapper = #read;
+                    value.0
+                })
+            }
+        })
+        .collect();
 
     // Create the complete borrowed type name
     let struct_name_borrowed = format_ident!("{}Borrowed", struct_name);
@@ -689,7 +750,7 @@ fn composite_fromsql(
                 }
                 #(
                     let _oid = postgres_types::private::read_be_i32(&mut out)?;
-                    let #field_names_idents = postgres_types::private::read_value(fields[#read_idx].type_(), &mut out)?;
+                    let #field_names_idents = #read_values;
                 )*
                 Ok(#struct_name_borrowed { #(#field_names_idents,)* })
             }
@@ -771,6 +832,7 @@ pub fn gen_param_postgres_type(ty: &CornucopiaType) -> Option<proc_macro2::Token
             rust_name: _,
             borrowed_name: _,
             is_copy: _,
+            via_base: _,
         } => builtin_type_const(pg_ty),
         CornucopiaType::Array { pg_ty, inner } => match inner.as_ref() {
             CornucopiaType::Simple {
@@ -778,6 +840,7 @@ pub fn gen_param_postgres_type(ty: &CornucopiaType) -> Option<proc_macro2::Token
                 rust_name: _,
                 borrowed_name: _,
                 is_copy: _,
+                via_base: _,
             } => builtin_type_array_const(element_pg_ty, pg_ty),
             CornucopiaType::Array { .. } => None,
             CornucopiaType::Domain { .. } => None,
@@ -804,6 +867,7 @@ mod tests {
             rust_name: "T".to_string(),
             borrowed_name: None,
             is_copy: true,
+            via_base: None,
         }
     }
 

@@ -30,3 +30,31 @@ SELECT count FROM widgets;
 """
 error = """
 × row override names domain `iccid`, whose base type is `text`, but the column's reported type is `int4`"""
+
+[[test]]
+name = "ViaBaseUnsupportedBase"
+via-base-domains = { settings = "vibe_sim::Settings" }
+schema = """
+CREATE DOMAIN settings AS jsonb;
+CREATE TABLE widgets (settings settings);
+"""
+query = """
+--! insert_widget
+INSERT INTO widgets (settings) VALUES (:settings);
+"""
+error = """
+× domain `settings` is mapped `via-base`, but its base type `jsonb` has no plain borrowed and owned Rust form to convert through"""
+
+[[test]]
+name = "ViaBaseInArray"
+via-base-domains = { iccid = "vibe_sim::Iccid" }
+schema = """
+CREATE DOMAIN iccid AS text;
+CREATE TABLE widgets (iccids iccid[]);
+"""
+query = """
+--! insert_widget
+INSERT INTO widgets (iccids) VALUES (:iccids);
+"""
+error = """
+× domain `iccid` is mapped `via-base`, which arrays of it do not support"""

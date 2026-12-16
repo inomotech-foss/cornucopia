@@ -1,0 +1,8 @@
+[package]
+name = "plain_types"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# No PostgreSQL crates: `via-base` mappings convert through the base type.
+[dependencies]

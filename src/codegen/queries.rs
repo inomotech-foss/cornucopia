@@ -434,6 +434,21 @@ fn gen_query_fn(
         quote! { pub }
     };
 
+    // A row query holds its parameters until it runs, so only a wrapper made from the
+    // reference fits. That is what a `via-base` mapped domain writes through.
+    let params_held: Vec<syn::Expr> = order
+        .iter()
+        .map(|idx| {
+            let p = &param_field[*idx];
+            let held = if p.ty.via_base().is_some() {
+                p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable)
+            } else {
+                p.ident.rs.clone()
+            };
+            syn::parse_str::<syn::Expr>(&held).unwrap()
+        })
+        .collect();
+
     let impl_tokens = if let Some((idx, index)) = row {
         let item = module.rows.get_index(*idx).unwrap().1;
         let PreparedItem {
@@ -491,7 +506,7 @@ fn gen_query_fn(
                 ) -> #row_name_query_ident<'c, 'a, 's, C, #path, #nb_params> {
                     #row_name_query_ident {
                         client,
-                        params: [#(#params_name,)*],
+                        params: [#(#params_held,)*],
                         typed_params: #typed_params,
                         query: self.0,
                         cached: self.1.as_ref(),
@@ -514,7 +529,7 @@ fn gen_query_fn(
                 ) -> #row_name_query_ident<'c, 'a, 's, C, #field_type, #nb_params> {
                     #row_name_query_ident {
                         client,
-                        params: [#(#params_name,)*],
+                        params: [#(#params_held,)*],
                         typed_params: #typed_params,
                         query: self.0,
                         cached: self.1.as_ref(),
@@ -529,7 +544,8 @@ fn gen_query_fn(
             .iter()
             .map(|idx| {
                 let p = &param_field[*idx];
-                syn::parse_str::<syn::Expr>(&p.ty.sql_wrapped(&p.ident.rs)).unwrap()
+                syn::parse_str::<syn::Expr>(&p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable))
+                    .unwrap()
             })
             .collect();
 

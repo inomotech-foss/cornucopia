@@ -3,10 +3,16 @@ use codegen::{
         InsertSimParams, insert_sim, insert_sim_batch, insert_sim_ref, select_sim_batch,
         select_sim_iccid, select_sim_id_and_iccid, select_sim_ref, select_sims, update_sim_iccid,
     },
+    queries::subscriptions::{
+        delete_subscriptions, insert_subscription, insert_unchecked_imsi, select_priority_by_imsi,
+        select_subscriptions,
+    },
     types::SimInfoBorrowed,
     types::SimRefBorrowed,
+    types::SubscriptionInfoBorrowed,
 };
 use iccid_type::Iccid;
+use plain_types::{Imsi, Priority};
 use postgres::{Client, Config, NoTls};
 
 pub fn main() {
@@ -25,6 +31,8 @@ pub fn main() {
     test_params_with_copy_field(client);
     test_composite_with_only_copy_and_mapped_fields(client);
     test_domain_array(client);
+    test_via_base_round_trip(client);
+    test_via_base_refuses_what_the_type_refuses(client);
 }
 
 // A mapped domain (`iccid`) is used by its configured Rust type, both as a parameter and,
@@ -105,4 +113,57 @@ pub fn test_domain_array(client: &mut Client) {
 
     let batches = select_sim_batch().bind(client).all().unwrap();
     assert_eq!(batches, vec![iccids]);
+}
+
+// A `via-base` mapped domain needs no PostgreSQL traits on its Rust type: it is written as a
+// parameter, nullable or not, and read back from a row override and a composite field.
+pub fn test_via_base_round_trip(client: &mut Client) {
+    let imsi = Imsi::new("901289999900830").unwrap();
+    let spare = Imsi::new("901289999900831").unwrap();
+    let priority = Priority::new(2).unwrap();
+    let info = SubscriptionInfoBorrowed {
+        imsi: Imsi::new("901289999900832").unwrap(),
+        priority: Priority::new(5).unwrap(),
+    };
+
+    insert_subscription()
+        .bind(client, &imsi, &Some(spare.clone()), &priority, &info)
+        .unwrap();
+    insert_subscription()
+        .bind(client, &imsi, &None, &priority, &info)
+        .unwrap();
+
+    let rows = select_subscriptions().bind(client).all().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].imsi, imsi);
+    assert_eq!(rows[0].spare, Some(spare));
+    assert_eq!(rows[0].priority, priority);
+    assert_eq!(rows[0].info.imsi, info.imsi);
+    assert_eq!(rows[0].info.priority, info.priority);
+    assert_eq!(rows[1].spare, None);
+
+    // A row query holds its parameters until it runs.
+    let found = select_priority_by_imsi()
+        .bind(client, &imsi, &None, &priority)
+        .all()
+        .unwrap();
+    assert_eq!(found, vec![priority]);
+
+    delete_subscriptions().bind(client).unwrap();
+}
+
+// Reading converts through `TryFrom`, so a stored value the Rust type refuses is an error
+// rather than a value that breaks the type's invariant.
+pub fn test_via_base_refuses_what_the_type_refuses(client: &mut Client) {
+    insert_unchecked_imsi()
+        .bind(client, &"123456789012345")
+        .unwrap();
+
+    let error = select_subscriptions().bind(client).all().unwrap_err();
+    assert!(
+        error.to_string().contains("error deserializing column"),
+        "{error}"
+    );
+
+    delete_subscriptions().bind(client).unwrap();
 }
