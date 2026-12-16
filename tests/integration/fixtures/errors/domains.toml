@@ -53,8 +53,8 @@ CREATE DOMAIN iccid AS text;
 CREATE TABLE widgets (iccids iccid[]);
 """
 query = """
---! insert_widget
-INSERT INTO widgets (iccids) VALUES (:iccids);
+--! select_widgets
+SELECT iccids FROM widgets;
 """
 error = """
-× domain `iccid` is mapped `via-base`, which arrays of it do not support"""
+× domain `iccid` is mapped `via-base`, which arrays of it support only as query parameters"""

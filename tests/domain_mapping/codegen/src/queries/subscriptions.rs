@@ -13,6 +13,14 @@ pub struct SelectPriorityByImsiParams {
     pub spare: Option<plain_types::Imsi>,
     pub priority: plain_types::Priority,
 }
+#[derive(Debug)]
+pub struct CountSubscriptionsByImsiParams<
+    T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
+    T2: AsRef<[plain_types::Priority]> + Sync,
+> {
+    pub imsis: Option<T1>,
+    pub priorities: T2,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectSubscriptions {
     pub imsi: plain_types::Imsi,
@@ -116,6 +124,57 @@ where
         mapper: fn(plain_types::Priority) -> R,
     ) -> PlaintypesPriorityQuery<'c, 'a, 's, C, R, N> {
         PlaintypesPriorityQuery {
+            client: self.client,
+            params: self.params,
+            query: self.query,
+            cached: self.cached,
+            extractor: self.extractor,
+            mapper,
+        }
+    }
+    pub fn one(self) -> Result<T, postgres::Error> {
+        let row = crate::client::sync::one(self.client, self.query, &self.params, self.cached)?;
+        Ok((self.mapper)((self.extractor)(&row)?))
+    }
+    pub fn all(self) -> Result<Vec<T>, postgres::Error> {
+        self.iter()?.collect()
+    }
+    pub fn opt(self) -> Result<Option<T>, postgres::Error> {
+        let opt_row = crate::client::sync::opt(self.client, self.query, &self.params, self.cached)?;
+        Ok(opt_row
+            .map(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+            .transpose()?)
+    }
+    pub fn iter(
+        self,
+    ) -> Result<impl Iterator<Item = Result<T, postgres::Error>> + 'c, postgres::Error> {
+        let stream = crate::client::sync::raw(self.client, self.query, &self.params, self.cached)?;
+        let mapped = stream.iterator().map(move |res| {
+            res.and_then(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+        });
+        Ok(mapped)
+    }
+}
+pub struct I64Query<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+    client: &'c mut C,
+    params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    query: &'static str,
+    cached: Option<&'s postgres::Statement>,
+    extractor: fn(&postgres::Row) -> Result<i64, postgres::Error>,
+    mapper: fn(i64) -> T,
+}
+impl<'c, 'a, 's, C, T: 'c, const N: usize> I64Query<'c, 'a, 's, C, T, N>
+where
+    C: GenericClient,
+{
+    pub fn map<R>(self, mapper: fn(i64) -> R) -> I64Query<'c, 'a, 's, C, R, N> {
+        I64Query {
             client: self.client,
             params: self.params,
             query: self.query,
@@ -352,5 +411,77 @@ impl DeleteSubscriptionsStmt {
         client: &'c mut C,
     ) -> Result<u64, postgres::Error> {
         client.execute(self.0, &[])
+    }
+}
+pub struct CountSubscriptionsByImsiStmt(&'static str, Option<postgres::Statement>);
+pub fn count_subscriptions_by_imsi() -> CountSubscriptionsByImsiStmt {
+    CountSubscriptionsByImsiStmt(
+        "SELECT count(*) FROM subscriptions WHERE imsi = ANY($1::imsi[]) OR priority = ANY($2::priority[])",
+        None,
+    )
+}
+impl CountSubscriptionsByImsiStmt {
+    pub fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a mut C,
+    ) -> Result<Self, postgres::Error> {
+        self.1 = Some(client.prepare(self.0)?);
+        Ok(self)
+    }
+    pub fn bind<
+        'c,
+        'a,
+        's,
+        C: GenericClient,
+        T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
+        T2: AsRef<[plain_types::Priority]> + Sync,
+    >(
+        &'s self,
+        client: &'c mut C,
+        imsis: &'a Option<T1>,
+        priorities: &'a T2,
+    ) -> I64Query<'c, 'a, 's, C, i64, 2> {
+        I64Query {
+            client,
+            params: [
+                crate::NullableBaseArray::<
+                    _,
+                    crate::NullableAsBase<plain_types::Imsi, str>,
+                >::from_ref(imsis),
+                crate::BaseArray::<
+                    _,
+                    crate::IntoBase<plain_types::Priority, i16>,
+                >::from_ref(priorities),
+            ],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor: |row| Ok(row.try_get(0)?),
+            mapper: |it| it,
+        }
+    }
+}
+impl<
+    'c,
+    'a,
+    's,
+    C: GenericClient,
+    T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
+    T2: AsRef<[plain_types::Priority]> + Sync,
+>
+    crate::client::sync::Params<
+        'c,
+        'a,
+        's,
+        CountSubscriptionsByImsiParams<T1, T2>,
+        I64Query<'c, 'a, 's, C, i64, 2>,
+        C,
+    > for CountSubscriptionsByImsiStmt
+{
+    fn params(
+        &'s self,
+        client: &'c mut C,
+        params: &'a CountSubscriptionsByImsiParams<T1, T2>,
+    ) -> I64Query<'c, 'a, 's, C, i64, 2> {
+        self.bind(client, &params.imsis, &params.priorities)
     }
 }

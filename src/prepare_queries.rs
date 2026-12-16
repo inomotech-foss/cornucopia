@@ -677,6 +677,7 @@ fn prepare_query(
                 )
             };
 
+            ty.refuse_via_base_array()?;
             let is_nullable = nullity.is_some_and(|n| n.nullable);
             let attributes = if let Some(mapping) = registrar.get_type_mapping(col_ty) {
                 mapping.get_attributes(is_nullable)

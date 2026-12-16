@@ -96,7 +96,10 @@ pub(crate) fn gen_lib(
 
             pub use #runtime::ArrayIterator;
             pub use #runtime::{Domain, DomainArray};
-            pub use #runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
+            pub use #runtime::{
+                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableIntoBase,
+            };
             pub use #runtime::{ArraySql, BytesSql, IterSql, StringSql};
         },
         None => quote! {
@@ -109,7 +112,10 @@ pub(crate) fn gen_lib(
 
             pub use array_iterator::ArrayIterator;
             pub use domain::{Domain, DomainArray};
-            pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
+            pub use domain::{
+                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableIntoBase,
+            };
             pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
         },
     };
@@ -150,7 +156,10 @@ pub(crate) fn gen_runtime_lib(config: &Config) -> proc_macro2::TokenStream {
 
         pub use array_iterator::ArrayIterator;
         pub use domain::{Domain, DomainArray};
-            pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
+            pub use domain::{
+                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableIntoBase,
+            };
         pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};
     };
 
@@ -449,6 +458,133 @@ pub fn core_domain() -> proc_macro2::TokenStream {
 
             fn accepts(ty: &Type) -> bool {
                 IntoBase::<T, B>::accepts(ty)
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        /// A wrapper above, made from a reference to the value it writes.
+        pub trait BaseOf {
+            type Value;
+            fn of(value: &Self::Value) -> &Self;
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> BaseOf for AsBase<T, B> {
+            type Value = T;
+            fn of(value: &T) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T: AsRef<B>, B: ?Sized> BaseOf for NullableAsBase<T, B> {
+            type Value = Option<T>;
+            fn of(value: &Option<T>) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T>> BaseOf for IntoBase<T, B> {
+            type Value = T;
+            fn of(value: &T) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        impl<T, B: for<'b> From<&'b T>> BaseOf for NullableIntoBase<T, B> {
+            type Value = Option<T>;
+            fn of(value: &Option<T>) -> &Self {
+                Self::from_ref(value)
+            }
+        }
+
+        /// Writes a slice of a `via-base` mapped domain as an array, each element through the
+        /// wrapper `E`.
+        #[repr(transparent)]
+        pub struct BaseArray<A, E>(PhantomData<fn() -> E>, A);
+
+        /// [`BaseArray`] for a nullable array.
+        #[repr(transparent)]
+        pub struct NullableBaseArray<A, E>(PhantomData<fn() -> E>, Option<A>);
+
+        impl<A, E> BaseArray<A, E> {
+            from_ref!(A);
+        }
+
+        impl<A, E> NullableBaseArray<A, E> {
+            from_ref!(Option<A>);
+        }
+
+        impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_list()
+                    .entries(self.1.as_ref().iter().map(E::of))
+                    .finish()
+            }
+        }
+
+        impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple("NullableBaseArray")
+                    .field(&self.1.as_ref().map(|a| {
+                        a.as_ref().iter().map(E::of).collect::<Vec<_>>()
+                    }))
+                    .finish()
+            }
+        }
+
+        impl<A, E> ToSql for BaseArray<A, E>
+        where
+            A: AsRef<[E::Value]> + Sync,
+            E: BaseOf + ToSql + Debug,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                escape_domain_to_sql(ty, out, self.1.as_ref().iter().map(E::of))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                match *ty.kind() {
+                    Kind::Array(ref member) => E::accepts(escape_domain(member)),
+                    _ => false,
+                }
+            }
+
+            fn to_sql_checked(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                postgres_types::__to_sql_checked(self, ty, out)
+            }
+        }
+
+        impl<A, E> ToSql for NullableBaseArray<A, E>
+        where
+            A: AsRef<[E::Value]> + Sync,
+            E: BaseOf + ToSql + Debug,
+        {
+            fn to_sql(
+                &self,
+                ty: &Type,
+                out: &mut BytesMut,
+            ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+                match self.1 {
+                    Some(ref array) => BaseArray::<A, E>::from_ref(array).to_sql(ty, out),
+                    None => Ok(IsNull::Yes),
+                }
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                BaseArray::<A, E>::accepts(ty)
             }
 
             fn to_sql_checked(
@@ -1256,7 +1392,7 @@ mod tests {
         assert!(lib.contains("pub use db_runtime::ArrayIterator;"));
         assert!(lib.contains("pub use db_runtime::{Domain, DomainArray};"));
         assert!(lib.contains(
-            "pub use db_runtime::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};"
+            "AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,\n    NullableIntoBase,"
         ));
         assert!(lib.contains("pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};"));
 

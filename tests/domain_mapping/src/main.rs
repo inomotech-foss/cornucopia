@@ -4,8 +4,8 @@ use codegen::{
         select_sim_iccid, select_sim_id_and_iccid, select_sim_ref, select_sims, update_sim_iccid,
     },
     queries::subscriptions::{
-        delete_subscriptions, insert_subscription, insert_unchecked_imsi, select_priority_by_imsi,
-        select_subscriptions,
+        count_subscriptions_by_imsi, delete_subscriptions, insert_subscription,
+        insert_unchecked_imsi, select_priority_by_imsi, select_subscriptions,
     },
     types::SimInfoBorrowed,
     types::SimRefBorrowed,
@@ -33,6 +33,7 @@ pub fn main() {
     test_domain_array(client);
     test_via_base_round_trip(client);
     test_via_base_refuses_what_the_type_refuses(client);
+    test_via_base_array(client);
 }
 
 // A mapped domain (`iccid`) is used by its configured Rust type, both as a parameter and,
@@ -164,6 +165,34 @@ pub fn test_via_base_refuses_what_the_type_refuses(client: &mut Client) {
         error.to_string().contains("error deserializing column"),
         "{error}"
     );
+
+    delete_subscriptions().bind(client).unwrap();
+}
+
+// An array of a `via-base` mapped domain is written element by element through its base type.
+// Slices, vectors, nullable elements and a missing array all work.
+pub fn test_via_base_array(client: &mut Client) {
+    let imsi = Imsi::new("901289999900830").unwrap();
+    let other = Imsi::new("901289999900831").unwrap();
+    let priority = Priority::new(2).unwrap();
+    let info = SubscriptionInfoBorrowed {
+        imsi: Imsi::new("901289999900832").unwrap(),
+        priority: Priority::new(5).unwrap(),
+    };
+    insert_subscription()
+        .bind(client, &imsi, &None, &priority, &info)
+        .unwrap();
+
+    let count = |client: &mut Client, imsis: Option<&[Option<Imsi>]>, priorities: &[Priority]| {
+        count_subscriptions_by_imsi()
+            .bind(client, &imsis, &priorities)
+            .one()
+            .unwrap()
+    };
+    assert_eq!(count(client, Some(&[Some(imsi.clone()), None]), &[]), 1);
+    assert_eq!(count(client, Some(&[Some(other)]), &[]), 0);
+    assert_eq!(count(client, Some(&[]), &[priority]), 1);
+    assert_eq!(count(client, None, &[Priority::new(3).unwrap()]), 0);
 
     delete_subscriptions().bind(client).unwrap();
 }

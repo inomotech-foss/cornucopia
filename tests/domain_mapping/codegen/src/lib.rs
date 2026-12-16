@@ -16,7 +16,9 @@ mod type_traits;
 pub mod types;
 mod utils;
 pub use array_iterator::ArrayIterator;
-pub use domain::{AsBase, FromBase, IntoBase, NullableAsBase, NullableIntoBase};
+pub use domain::{
+    AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray, NullableIntoBase,
+};
 pub use domain::{Domain, DomainArray};
 pub use postgres;
 pub use postgres::fallible_iterator;

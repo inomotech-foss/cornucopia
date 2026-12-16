@@ -597,7 +597,8 @@ fn struct_tosql(
     let write_ty: Vec<proc_macro2::TokenStream> = fields
         .iter()
         .map(|p| {
-            let s = p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable);
+            let s =
+                p.ty.sql_wrapped_field(&p.ident.rs, p.is_nullable, p.is_inner_nullable);
             if s.contains("::") || s.contains("(") {
                 syn::parse_str::<syn::Expr>(&s)
                     .unwrap_or_else(|e| panic!("Failed to parse '{s}': {e}"))

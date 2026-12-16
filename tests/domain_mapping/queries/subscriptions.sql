@@ -15,3 +15,10 @@ INSERT INTO subscriptions (imsi, priority) VALUES (:imsi::text, 1);
 
 --! delete_subscriptions
 DELETE FROM subscriptions;
+
+-- An array of a `via-base` mapped domain is written through its base type, with nullable
+-- elements and a nullable array for `imsis`, and a plain one over a `Copy` base for
+-- `priorities`.
+--! count_subscriptions_by_imsi (imsis?[?])
+SELECT count(*) FROM subscriptions
+WHERE imsi = ANY(:imsis::imsi[]) OR priority = ANY(:priorities::priority[]);
