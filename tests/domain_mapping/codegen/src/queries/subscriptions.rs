@@ -15,16 +15,16 @@ pub struct SelectPriorityByImsiParams {
 }
 #[derive(Debug)]
 pub struct CountSubscriptionsByImsiParams<
-    T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
-    T2: AsRef<[plain_types::Priority]> + Sync,
+    T1: crate::BaseValues<Option<plain_types::Imsi>>,
+    T2: crate::BaseValues<plain_types::Priority>,
 > {
     pub imsis: Option<T1>,
     pub priorities: T2,
 }
 #[derive(Debug)]
 pub struct InsertSubscriptionGroupParams<
-    T1: AsRef<[plain_types::Imsi]> + Sync,
-    T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+    T1: crate::BaseValues<plain_types::Imsi>,
+    T2: crate::BaseValues<Option<plain_types::Imsi>>,
 > {
     pub imsis: T1,
     pub spares: Option<T2>,
@@ -511,8 +511,8 @@ impl CountSubscriptionsByImsiStmt {
         'a,
         's,
         C: GenericClient,
-        T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
-        T2: AsRef<[plain_types::Priority]> + Sync,
+        T1: crate::BaseValues<Option<plain_types::Imsi>>,
+        T2: crate::BaseValues<plain_types::Priority>,
     >(
         &'s self,
         client: &'c mut C,
@@ -543,8 +543,8 @@ impl<
     'a,
     's,
     C: GenericClient,
-    T1: AsRef<[Option<plain_types::Imsi>]> + Sync,
-    T2: AsRef<[plain_types::Priority]> + Sync,
+    T1: crate::BaseValues<Option<plain_types::Imsi>>,
+    T2: crate::BaseValues<plain_types::Priority>,
 >
     crate::client::sync::Params<
         'c,
@@ -583,8 +583,8 @@ impl InsertSubscriptionGroupStmt {
         'a,
         's,
         C: GenericClient,
-        T1: AsRef<[plain_types::Imsi]> + Sync,
-        T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+        T1: crate::BaseValues<plain_types::Imsi>,
+        T2: crate::BaseValues<Option<plain_types::Imsi>>,
     >(
         &'s self,
         client: &'c mut C,
@@ -612,8 +612,8 @@ impl<
     'a,
     's,
     C: GenericClient,
-    T1: AsRef<[plain_types::Imsi]> + Sync,
-    T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+    T1: crate::BaseValues<plain_types::Imsi>,
+    T2: crate::BaseValues<Option<plain_types::Imsi>>,
 >
     crate::client::sync::Params<
         'c,

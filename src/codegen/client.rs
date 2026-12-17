@@ -100,7 +100,7 @@ pub(crate) fn gen_lib(
                 AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
                 NullableFromBaseArray, NullableIntoBase,
             };
-            pub use #runtime::{ArraySql, BytesSql, IterSql, StringSql};
+            pub use #runtime::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};
         },
         None => quote! {
             pub mod client;
@@ -116,7 +116,7 @@ pub(crate) fn gen_lib(
                 AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
                 NullableFromBaseArray, NullableIntoBase,
             };
-            pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
+            pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};
         },
     };
 
@@ -160,7 +160,7 @@ pub(crate) fn gen_runtime_lib(config: &Config) -> proc_macro2::TokenStream {
                 AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
                 NullableFromBaseArray, NullableIntoBase,
             };
-        pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};
+        pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, JsonSql, StringSql};
     };
 
     let db_imports = runtime_db_imports(config);
@@ -283,7 +283,10 @@ pub fn core_domain() -> proc_macro2::TokenStream {
             marker::PhantomData,
         };
 
-        use super::{type_traits::ArraySql, utils::escape_domain};
+        use super::{
+            type_traits::{ArraySql, BaseValues},
+            utils::escape_domain,
+        };
 
         /// Writes a value of a `via-base` mapped domain as the domain's base type `B`, lent
         /// through `AsRef<B>`. Made from a reference, so a query can hold it as long as
@@ -503,8 +506,8 @@ pub fn core_domain() -> proc_macro2::TokenStream {
             }
         }
 
-        /// Writes a slice of a `via-base` mapped domain as an array, each element through the
-        /// wrapper `E`.
+        /// Writes a collection of a `via-base` mapped domain as an array, each element through
+        /// the wrapper `E`.
         #[repr(transparent)]
         pub struct BaseArray<A, E>(PhantomData<fn() -> E>, A);
 
@@ -520,27 +523,25 @@ pub fn core_domain() -> proc_macro2::TokenStream {
             from_ref!(Option<A>);
         }
 
-        impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
+        impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
             fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
                 f.debug_list()
-                    .entries(self.1.as_ref().iter().map(E::of))
+                    .entries(self.1.base_values().map(E::of))
                     .finish()
             }
         }
 
-        impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
+        impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
             fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
                 f.debug_tuple("NullableBaseArray")
-                    .field(&self.1.as_ref().map(|a| {
-                        a.as_ref().iter().map(E::of).collect::<Vec<_>>()
-                    }))
+                    .field(&self.1.as_ref().map(BaseArray::<A, E>::from_ref))
                     .finish()
             }
         }
 
         impl<A, E> ToSql for BaseArray<A, E>
         where
-            A: AsRef<[E::Value]> + Sync,
+            A: BaseValues<E::Value>,
             E: BaseOf + ToSql + Debug,
         {
             fn to_sql(
@@ -548,7 +549,7 @@ pub fn core_domain() -> proc_macro2::TokenStream {
                 ty: &Type,
                 out: &mut BytesMut,
             ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-                escape_domain_to_sql(ty, out, self.1.as_ref().iter().map(E::of))
+                escape_domain_to_sql(ty, out, self.1.base_values().map(E::of))
             }
 
             fn accepts(ty: &Type) -> bool {
@@ -569,7 +570,7 @@ pub fn core_domain() -> proc_macro2::TokenStream {
 
         impl<A, E> ToSql for NullableBaseArray<A, E>
         where
-            A: AsRef<[E::Value]> + Sync,
+            A: BaseValues<E::Value>,
             E: BaseOf + ToSql + Debug,
         {
             fn to_sql(
@@ -936,6 +937,76 @@ pub fn core_type_traits(dependency_analysis: &DependencyAnalysis) -> proc_macro2
                 w: &mut BytesMut,
             ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
                 escape_domain_to_sql(ty, w, (self.0)())
+            }
+        }
+
+        /// A collection a `via-base` mapped array parameter is bound from.
+        pub trait BaseValues<T>: Sync {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a;
+        }
+
+        impl<T, A: BaseValues<T> + ?Sized> BaseValues<T> for &A {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                A::base_values(self)
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for [T] {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync, const N: usize> BaseValues<T> for [T; N] {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for Vec<T> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for Box<[T]> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync> BaseValues<T> for std::collections::BTreeSet<T> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
+            }
+        }
+
+        impl<T: Sync, S: Sync> BaseValues<T> for std::collections::HashSet<T, S> {
+            fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+            where
+                T: 'a,
+            {
+                self.iter()
             }
         }
 
@@ -1413,7 +1484,9 @@ mod tests {
 
         let lib = render(gen_lib(&DependencyAnalysis::default(), &config));
         assert!(lib.contains("mod type_traits;"));
-        assert!(lib.contains("pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};"));
+        assert!(lib.contains(
+            "pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};"
+        ));
     }
 
     #[test]
@@ -1438,7 +1511,11 @@ mod tests {
         assert!(lib.contains(
             "AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase,\n    NullableBaseArray, NullableFromBaseArray, NullableIntoBase,"
         ));
-        assert!(lib.contains("pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};"));
+        assert!(
+            lib.contains(
+                "pub use db_runtime::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};"
+            )
+        );
 
         assert!(!lib.contains("mod type_traits;"));
         assert!(!lib.contains("mod domain;"));
@@ -1488,9 +1565,9 @@ mod tests {
         assert!(type_traits.contains("pub trait JsonSql"));
 
         let lib = render(gen_runtime_lib(&config));
-        assert!(
-            lib.contains("pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};")
-        );
+        assert!(lib.contains(
+            "pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, JsonSql, StringSql};"
+        ));
         assert!(!lib.contains("pub mod queries;"));
         assert!(!lib.contains("pub mod types;"));
     }

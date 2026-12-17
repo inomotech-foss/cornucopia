@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use codegen::{
     queries::sims::{
         InsertSimParams, insert_sim, insert_sim_batch, insert_sim_ref, select_sim_batch,
@@ -174,7 +176,7 @@ pub fn test_via_base_refuses_what_the_type_refuses(client: &mut Client) {
 }
 
 // An array of a `via-base` mapped domain is written element by element through its base type.
-// Slices, vectors, nullable elements and a missing array all work.
+// Slices, vectors, sets, nullable elements and a missing array all work.
 pub fn test_via_base_array(client: &mut Client) {
     let imsi = Imsi::new("901289999900830").unwrap();
     let other = Imsi::new("901289999900831").unwrap();
@@ -197,6 +199,12 @@ pub fn test_via_base_array(client: &mut Client) {
     assert_eq!(count(client, Some(&[Some(other)]), &[]), 0);
     assert_eq!(count(client, Some(&[]), &[priority]), 1);
     assert_eq!(count(client, None, &[Priority::new(3).unwrap()]), 0);
+    let priorities = BTreeSet::from([priority, Priority::new(3).unwrap()]);
+    let by_set = count_subscriptions_by_imsi()
+        .bind(client, &None::<Vec<Option<Imsi>>>, &priorities)
+        .one()
+        .unwrap();
+    assert_eq!(by_set, 1);
 
     delete_subscriptions().bind(client).unwrap();
 }

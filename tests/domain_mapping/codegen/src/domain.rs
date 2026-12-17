@@ -1,6 +1,9 @@
 // This file was generated with `cornucopia`. Do not modify.
 
-use super::{type_traits::ArraySql, utils::escape_domain};
+use super::{
+    type_traits::{ArraySql, BaseValues},
+    utils::escape_domain,
+};
 use postgres_protocol::types::{ArrayDimension, array_to_sql};
 use postgres_types::{FromSql, IsNull, Kind, ToSql, Type, private::BytesMut};
 use std::{
@@ -195,8 +198,8 @@ impl<T, B: for<'b> From<&'b T>> BaseOf for NullableIntoBase<T, B> {
         Self::from_ref(value)
     }
 }
-/// Writes a slice of a `via-base` mapped domain as an array, each element through the
-/// wrapper `E`.
+/// Writes a collection of a `via-base` mapped domain as an array, each element through
+/// the wrapper `E`.
 #[repr(transparent)]
 pub struct BaseArray<A, E>(PhantomData<fn() -> E>, A);
 /// [`BaseArray`] for a nullable array.
@@ -208,28 +211,23 @@ impl<A, E> BaseArray<A, E> {
 impl<A, E> NullableBaseArray<A, E> {
     from_ref!(Option<A>);
 }
-impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
+impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for BaseArray<A, E> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.1.as_ref().iter().map(E::of))
+            .entries(self.1.base_values().map(E::of))
             .finish()
     }
 }
-impl<A: AsRef<[E::Value]>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
+impl<A: BaseValues<E::Value>, E: BaseOf + Debug> Debug for NullableBaseArray<A, E> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("NullableBaseArray")
-            .field(
-                &self
-                    .1
-                    .as_ref()
-                    .map(|a| a.as_ref().iter().map(E::of).collect::<Vec<_>>()),
-            )
+            .field(&self.1.as_ref().map(BaseArray::<A, E>::from_ref))
             .finish()
     }
 }
 impl<A, E> ToSql for BaseArray<A, E>
 where
-    A: AsRef<[E::Value]> + Sync,
+    A: BaseValues<E::Value>,
     E: BaseOf + ToSql + Debug,
 {
     fn to_sql(
@@ -237,7 +235,7 @@ where
         ty: &Type,
         out: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        escape_domain_to_sql(ty, out, self.1.as_ref().iter().map(E::of))
+        escape_domain_to_sql(ty, out, self.1.base_values().map(E::of))
     }
     fn accepts(ty: &Type) -> bool {
         match *ty.kind() {
@@ -255,7 +253,7 @@ where
 }
 impl<A, E> ToSql for NullableBaseArray<A, E>
 where
-    A: AsRef<[E::Value]> + Sync,
+    A: BaseValues<E::Value>,
     E: BaseOf + ToSql + Debug,
 {
     fn to_sql(

@@ -23,4 +23,4 @@ pub use domain::{
 pub use domain::{Domain, DomainArray};
 pub use postgres;
 pub use postgres::fallible_iterator;
-pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
+pub use type_traits::{ArraySql, BaseValues, BytesSql, IterSql, StringSql};

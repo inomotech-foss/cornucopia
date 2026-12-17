@@ -403,7 +403,7 @@ impl CornucopiaType {
                     inner
                 };
                 if via_base {
-                    traits.push(format!("AsRef<[{inner}]> + Sync"));
+                    traits.push(format!("crate::BaseValues<{inner}>"));
                 } else {
                     traits.push(format!("crate::ArraySql<Item = {inner}>"));
                 }

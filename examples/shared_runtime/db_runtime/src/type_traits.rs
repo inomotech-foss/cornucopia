@@ -71,6 +71,68 @@ impl<
         escape_domain_to_sql(ty, w, (self.0)())
     }
 }
+/// A collection a `via-base` mapped array parameter is bound from.
+pub trait BaseValues<T>: Sync {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a;
+}
+impl<T, A: BaseValues<T> + ?Sized> BaseValues<T> for &A {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        A::base_values(self)
+    }
+}
+impl<T: Sync> BaseValues<T> for [T] {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+impl<T: Sync, const N: usize> BaseValues<T> for [T; N] {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+impl<T: Sync> BaseValues<T> for Vec<T> {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+impl<T: Sync> BaseValues<T> for Box<[T]> {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+impl<T: Sync> BaseValues<T> for std::collections::BTreeSet<T> {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+impl<T: Sync, S: Sync> BaseValues<T> for std::collections::HashSet<T, S> {
+    fn base_values<'a>(&'a self) -> impl ExactSizeIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
 pub struct IterSql<T: ToSql, I: Iterator<Item = T> + ExactSizeIterator, F: Fn() -> I + Sync>(pub F);
 impl<T: ToSql, I: Iterator<Item = T> + ExactSizeIterator, F: Fn() -> I + Sync> std::fmt::Debug
     for IterSql<T, I, F>
