@@ -170,26 +170,29 @@ impl CornucopiaType {
         )
     }
 
-    /// Arrays of a `via-base` mapped domain are only written. Reading one would make the
-    /// array iterator unwrap a conversion that may fail.
-    pub(crate) fn refuse_via_base_array(&self) -> Result<(), Error> {
+    /// The `FromSql` wrapper a `via-base` mapped domain, or an array of one, reads through,
+    /// or `None` for any other type. An array is read whole into a `Vec`, so that a value the
+    /// mapped type refuses fails the read instead of the iteration.
+    pub(crate) fn base_row_wrapper(&self, is_inner_nullable: bool) -> Option<String> {
         match self {
-            CornucopiaType::Array { inner } if inner.via_base().is_some() => {
-                Err(Error::ViaBaseInArray {
-                    name: inner.pg_ty().name().to_string(),
-                })
+            CornucopiaType::Array { inner } => {
+                let (CornucopiaType::Simple { rust_name, .. }, Some(base)) =
+                    (inner.as_ref(), inner.via_base())
+                else {
+                    return None;
+                };
+                let nullable = if is_inner_nullable { "Nullable" } else { "" };
+                Some(format!(
+                    "crate::{nullable}FromBaseArray<{rust_name}, {}>",
+                    base.owned
+                ))
             }
-            _ => Ok(()),
+            CornucopiaType::Simple { rust_name, .. } => {
+                let base = self.via_base()?;
+                Some(format!("crate::FromBase<{rust_name}, {}>", base.owned))
+            }
+            _ => None,
         }
-    }
-
-    /// The `FromSql` wrapper a `via-base` mapped domain reads through, or `None` for any
-    /// other type.
-    pub(crate) fn base_row_wrapper(&self) -> Option<String> {
-        let (CornucopiaType::Simple { rust_name, .. }, Some(base)) = (self, self.via_base()) else {
-            return None;
-        };
-        Some(format!("crate::FromBase<{rust_name}, {}>", base.owned))
     }
 
     /// Is this type need a generic lifetime
@@ -313,7 +316,10 @@ impl CornucopiaType {
         is_nullable: bool,
         is_inner_nullable: bool,
     ) -> String {
-        if self.is_copy() {
+        // An array of a `via-base` mapped domain is read owned.
+        if self.is_copy()
+            || matches!(self, CornucopiaType::Array { inner } if inner.via_base().is_some())
+        {
             return name.into();
         }
 
@@ -498,7 +504,8 @@ impl CornucopiaType {
             }
             // An array is always rendered as `ArrayIterator<'a, _>` or `ArrayIterator<'_, _>`;
             // when it contributes the struct's lifetime, it is genuinely used.
-            CornucopiaType::Array { .. } => true,
+            // An array of a `via-base` mapped domain is read whole and owned.
+            CornucopiaType::Array { inner } => inner.via_base().is_none(),
             CornucopiaType::Domain { inner, .. } => inner.brw_uses_lifetime(),
             CornucopiaType::Custom {
                 is_copy,
@@ -551,6 +558,9 @@ impl CornucopiaType {
                         _ => rust_name.to_string(),
                     },
                 }
+            }
+            CornucopiaType::Array { inner, .. } if inner.via_base().is_some() => {
+                self.own_ty(is_inner_nullable, ctx)
             }
             CornucopiaType::Array { inner, .. } => {
                 let inner = inner.brw_ty(is_inner_nullable, has_lifetime, ctx);
@@ -625,7 +635,7 @@ impl TypeRegistrar {
         col_ty: &Type,
     ) -> Result<(Rc<CornucopiaType>, String), Error> {
         let ty = self::row_domain_override_type(client, &self.config, domain_name, col_ty)?;
-        if let Some(wrapper) = ty.base_row_wrapper() {
+        if let Some(wrapper) = ty.base_row_wrapper(false) {
             return Ok((Rc::new(ty), wrapper));
         }
         let CornucopiaType::Simple { rust_name, .. } = &ty else {
@@ -692,7 +702,13 @@ impl TypeRegistrar {
                 let mut needs_lifetime = false;
                 for field in composite_fields {
                     let field_ty = self.register(name, field.type_(), query_name, module_info)?;
-                    field_ty.refuse_via_base_array()?;
+                    if let CornucopiaType::Array { inner } = field_ty.as_ref()
+                        && inner.via_base().is_some()
+                    {
+                        return Err(Error::ViaBaseArrayInComposite {
+                            name: inner.pg_ty().name().to_string(),
+                        });
+                    }
                     is_copy &= field_ty.is_copy();
                     is_params &= field_ty.is_params();
                     needs_lifetime |= field_ty.brw_uses_lifetime();
@@ -953,9 +969,9 @@ pub(crate) mod error {
             base: String,
         },
         #[error(
-            "domain `{name}` is mapped `via-base`, which arrays of it support only as query parameters"
+            "domain `{name}` is mapped `via-base`, which arrays of it do not support in a composite"
         )]
-        ViaBaseInArray {
+        ViaBaseArrayInComposite {
             name: String,
         },
     }
@@ -1075,7 +1091,7 @@ mod tests {
             "crate::NullableAsBase::<vibe_sim::Imsi, str>::from_ref(value)"
         );
         assert_eq!(
-            ty.base_row_wrapper().as_deref(),
+            ty.base_row_wrapper(false).as_deref(),
             Some("crate::FromBase<vibe_sim::Imsi, String>")
         );
     }
@@ -1089,7 +1105,28 @@ mod tests {
             array.sql_wrapped_field("value", false, true),
             "crate::BaseArray::<_, crate::NullableAsBase::<vibe_sim::Imsi, str>>::from_ref(value)"
         );
-        assert!(array.refuse_via_base_array().is_err());
+    }
+
+    #[test]
+    fn via_base_array_reads_whole_and_owned() {
+        let inner = register_via_base(Type::TEXT).unwrap();
+        let array = CornucopiaType::Array { inner };
+        let ctx = GenCtx::new(ModCtx::Types, true);
+
+        assert_eq!(
+            array.base_row_wrapper(false).as_deref(),
+            Some("crate::FromBaseArray<vibe_sim::Imsi, String>")
+        );
+        assert_eq!(
+            array.base_row_wrapper(true).as_deref(),
+            Some("crate::NullableFromBaseArray<vibe_sim::Imsi, String>")
+        );
+        assert_eq!(
+            array.brw_ty(true, true, &ctx),
+            "Vec<Option<vibe_sim::Imsi>>"
+        );
+        assert!(!array.brw_uses_lifetime());
+        assert_eq!(array.owning_call("value", true, true), "value");
     }
 
     #[test]

@@ -19,7 +19,8 @@ pub use array_iterator::ArrayIterator;
 #[cfg(feature = "deadpool")]
 pub use deadpool_postgres;
 pub use domain::{
-    AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray, NullableIntoBase,
+    AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+    NullableFromBaseArray, NullableIntoBase,
 };
 pub use domain::{Domain, DomainArray};
 #[cfg(not(any(feature = "deadpool", feature = "wasm-async")))]

@@ -298,6 +298,44 @@ where
         B::accepts(escape_domain(ty))
     }
 }
+/// Reads an array of a `via-base` mapped domain, converting each element through
+/// [`FromBase`]. An element the mapped type refuses is a decoding error.
+pub struct FromBaseArray<T, B>(pub Vec<T>, PhantomData<fn() -> B>);
+impl<'a, T, B> FromSql<'a> for FromBaseArray<T, B>
+where
+    FromBase<T, B>: FromSql<'a>,
+{
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        let elements = Vec::<FromBase<T, B>>::from_sql(ty, raw)?;
+        Ok(Self(
+            elements.into_iter().map(|element| element.0).collect(),
+            PhantomData,
+        ))
+    }
+    fn accepts(ty: &Type) -> bool {
+        Vec::<FromBase<T, B>>::accepts(ty)
+    }
+}
+/// [`FromBaseArray`] for an array with nullable elements.
+pub struct NullableFromBaseArray<T, B>(pub Vec<Option<T>>, PhantomData<fn() -> B>);
+impl<'a, T, B> FromSql<'a> for NullableFromBaseArray<T, B>
+where
+    FromBase<T, B>: FromSql<'a>,
+{
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        let elements = Vec::<Option<FromBase<T, B>>>::from_sql(ty, raw)?;
+        Ok(Self(
+            elements
+                .into_iter()
+                .map(|element| element.map(|element| element.0))
+                .collect(),
+            PhantomData,
+        ))
+    }
+    fn accepts(ty: &Type) -> bool {
+        Vec::<Option<FromBase<T, B>>>::accepts(ty)
+    }
+}
 pub struct Domain<T: ToSql>(pub T);
 impl<T: ToSql + Debug> Debug for Domain<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {

@@ -14,7 +14,8 @@ pub use db_runtime::ArrayIterator;
 pub use db_runtime::client;
 pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};
 pub use db_runtime::{
-    AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray, NullableIntoBase,
+    AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+    NullableFromBaseArray, NullableIntoBase,
 };
 pub use db_runtime::{Domain, DomainArray};
 #[cfg(feature = "deadpool")]

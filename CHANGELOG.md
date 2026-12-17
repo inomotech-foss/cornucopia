@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `col: domain_name` row annotation override, to read an ordinary result column as a mapped domain: PostgreSQL always reports such a column as the domain's base type, so `types.domains` alone cannot reach it there
 - `via-base` domain mappings, which convert through the base type with `AsRef` and `TryFrom` so the mapped type needs no PostgreSQL traits
 - arrays of a `via-base` mapped domain as query parameters
+- arrays of a `via-base` mapped domain in rows, read whole as a `Vec` of the mapped type
 
 ### Changed
 

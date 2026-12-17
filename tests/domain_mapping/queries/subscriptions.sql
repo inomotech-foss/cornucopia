@@ -22,3 +22,16 @@ DELETE FROM subscriptions;
 --! count_subscriptions_by_imsi (imsis?[?])
 SELECT count(*) FROM subscriptions
 WHERE imsi = ANY(:imsis::imsi[]) OR priority = ANY(:priorities::priority[]);
+
+--! insert_subscription_group (spares?[?])
+INSERT INTO subscription_groups (imsis, spares) VALUES (:imsis, :spares);
+
+--! select_subscription_groups: (spares?[?])
+SELECT imsis, spares FROM subscription_groups ORDER BY id;
+
+-- Passes the domain's check but not the Rust type's.
+--! insert_unchecked_subscription_group
+INSERT INTO subscription_groups (imsis) VALUES (ARRAY[:imsi::text]::imsi[]);
+
+--! delete_subscription_groups
+DELETE FROM subscription_groups;

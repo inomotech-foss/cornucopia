@@ -21,6 +21,14 @@ pub struct CountSubscriptionsByImsiParams<
     pub imsis: Option<T1>,
     pub priorities: T2,
 }
+#[derive(Debug)]
+pub struct InsertSubscriptionGroupParams<
+    T1: AsRef<[plain_types::Imsi]> + Sync,
+    T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+> {
+    pub imsis: T1,
+    pub spares: Option<T2>,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectSubscriptions {
     pub imsi: plain_types::Imsi,
@@ -49,6 +57,22 @@ impl From<SelectSubscriptionsBorrowed> for SelectSubscriptions {
             priority: priority.into(),
             info: info.into(),
         }
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectSubscriptionGroups {
+    pub imsis: Vec<plain_types::Imsi>,
+    pub spares: Option<Vec<Option<plain_types::Imsi>>>,
+}
+pub struct SelectSubscriptionGroupsBorrowed {
+    pub imsis: Vec<plain_types::Imsi>,
+    pub spares: Option<Vec<Option<plain_types::Imsi>>>,
+}
+impl From<SelectSubscriptionGroupsBorrowed> for SelectSubscriptionGroups {
+    fn from(
+        SelectSubscriptionGroupsBorrowed { imsis, spares }: SelectSubscriptionGroupsBorrowed,
+    ) -> Self {
+        Self { imsis, spares }
     }
 }
 use crate::client::sync::GenericClient;
@@ -175,6 +199,60 @@ where
 {
     pub fn map<R>(self, mapper: fn(i64) -> R) -> I64Query<'c, 'a, 's, C, R, N> {
         I64Query {
+            client: self.client,
+            params: self.params,
+            query: self.query,
+            cached: self.cached,
+            extractor: self.extractor,
+            mapper,
+        }
+    }
+    pub fn one(self) -> Result<T, postgres::Error> {
+        let row = crate::client::sync::one(self.client, self.query, &self.params, self.cached)?;
+        Ok((self.mapper)((self.extractor)(&row)?))
+    }
+    pub fn all(self) -> Result<Vec<T>, postgres::Error> {
+        self.iter()?.collect()
+    }
+    pub fn opt(self) -> Result<Option<T>, postgres::Error> {
+        let opt_row = crate::client::sync::opt(self.client, self.query, &self.params, self.cached)?;
+        Ok(opt_row
+            .map(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+            .transpose()?)
+    }
+    pub fn iter(
+        self,
+    ) -> Result<impl Iterator<Item = Result<T, postgres::Error>> + 'c, postgres::Error> {
+        let stream = crate::client::sync::raw(self.client, self.query, &self.params, self.cached)?;
+        let mapped = stream.iterator().map(move |res| {
+            res.and_then(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+        });
+        Ok(mapped)
+    }
+}
+pub struct SelectSubscriptionGroupsQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+    client: &'c mut C,
+    params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    query: &'static str,
+    cached: Option<&'s postgres::Statement>,
+    extractor: fn(&postgres::Row) -> Result<SelectSubscriptionGroupsBorrowed, postgres::Error>,
+    mapper: fn(SelectSubscriptionGroupsBorrowed) -> T,
+}
+impl<'c, 'a, 's, C, T: 'c, const N: usize> SelectSubscriptionGroupsQuery<'c, 'a, 's, C, T, N>
+where
+    C: GenericClient,
+{
+    pub fn map<R>(
+        self,
+        mapper: fn(SelectSubscriptionGroupsBorrowed) -> R,
+    ) -> SelectSubscriptionGroupsQuery<'c, 'a, 's, C, R, N> {
+        SelectSubscriptionGroupsQuery {
             client: self.client,
             params: self.params,
             query: self.query,
@@ -483,5 +561,163 @@ impl<
         params: &'a CountSubscriptionsByImsiParams<T1, T2>,
     ) -> I64Query<'c, 'a, 's, C, i64, 2> {
         self.bind(client, &params.imsis, &params.priorities)
+    }
+}
+pub struct InsertSubscriptionGroupStmt(&'static str, Option<postgres::Statement>);
+pub fn insert_subscription_group() -> InsertSubscriptionGroupStmt {
+    InsertSubscriptionGroupStmt(
+        "INSERT INTO subscription_groups (imsis, spares) VALUES ($1, $2)",
+        None,
+    )
+}
+impl InsertSubscriptionGroupStmt {
+    pub fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a mut C,
+    ) -> Result<Self, postgres::Error> {
+        self.1 = Some(client.prepare(self.0)?);
+        Ok(self)
+    }
+    pub fn bind<
+        'c,
+        'a,
+        's,
+        C: GenericClient,
+        T1: AsRef<[plain_types::Imsi]> + Sync,
+        T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+    >(
+        &'s self,
+        client: &'c mut C,
+        imsis: &'a T1,
+        spares: &'a Option<T2>,
+    ) -> Result<u64, postgres::Error> {
+        client
+            .execute(
+                self.0,
+                &[
+                    crate::BaseArray::<
+                        _,
+                        crate::AsBase<plain_types::Imsi, str>,
+                    >::from_ref(imsis),
+                    crate::NullableBaseArray::<
+                        _,
+                        crate::NullableAsBase<plain_types::Imsi, str>,
+                    >::from_ref(spares),
+                ],
+            )
+    }
+}
+impl<
+    'c,
+    'a,
+    's,
+    C: GenericClient,
+    T1: AsRef<[plain_types::Imsi]> + Sync,
+    T2: AsRef<[Option<plain_types::Imsi>]> + Sync,
+>
+    crate::client::sync::Params<
+        'c,
+        'a,
+        's,
+        InsertSubscriptionGroupParams<T1, T2>,
+        Result<u64, postgres::Error>,
+        C,
+    > for InsertSubscriptionGroupStmt
+{
+    fn params(
+        &'s self,
+        client: &'c mut C,
+        params: &'a InsertSubscriptionGroupParams<T1, T2>,
+    ) -> Result<u64, postgres::Error> {
+        self.bind(client, &params.imsis, &params.spares)
+    }
+}
+pub struct SelectSubscriptionGroupsStmt(&'static str, Option<postgres::Statement>);
+pub fn select_subscription_groups() -> SelectSubscriptionGroupsStmt {
+    SelectSubscriptionGroupsStmt(
+        "SELECT imsis, spares FROM subscription_groups ORDER BY id",
+        None,
+    )
+}
+impl SelectSubscriptionGroupsStmt {
+    pub fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a mut C,
+    ) -> Result<Self, postgres::Error> {
+        self.1 = Some(client.prepare(self.0)?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c mut C,
+    ) -> SelectSubscriptionGroupsQuery<'c, 'a, 's, C, SelectSubscriptionGroups, 0> {
+        SelectSubscriptionGroupsQuery {
+            client,
+            params: [],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor:
+                |row: &postgres::Row| -> Result<SelectSubscriptionGroupsBorrowed, postgres::Error> {
+                    Ok(SelectSubscriptionGroupsBorrowed {
+                    imsis: row
+                        .try_get::<
+                            _,
+                            crate::FromBaseArray<plain_types::Imsi, String>,
+                        >(0)?
+                        .0,
+                    spares: row
+                        .try_get::<
+                            _,
+                            Option<
+                                crate::NullableFromBaseArray<plain_types::Imsi, String>,
+                            >,
+                        >(1)?
+                        .map(|w| w.0),
+                })
+                },
+            mapper: |it| SelectSubscriptionGroups::from(it),
+        }
+    }
+}
+pub struct InsertUncheckedSubscriptionGroupStmt(&'static str, Option<postgres::Statement>);
+pub fn insert_unchecked_subscription_group() -> InsertUncheckedSubscriptionGroupStmt {
+    InsertUncheckedSubscriptionGroupStmt(
+        "INSERT INTO subscription_groups (imsis) VALUES (ARRAY[$1::text]::imsi[])",
+        None,
+    )
+}
+impl InsertUncheckedSubscriptionGroupStmt {
+    pub fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a mut C,
+    ) -> Result<Self, postgres::Error> {
+        self.1 = Some(client.prepare(self.0)?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
+        &'s self,
+        client: &'c mut C,
+        imsi: &'a T1,
+    ) -> Result<u64, postgres::Error> {
+        client.execute(self.0, &[imsi])
+    }
+}
+pub struct DeleteSubscriptionGroupsStmt(&'static str, Option<postgres::Statement>);
+pub fn delete_subscription_groups() -> DeleteSubscriptionGroupsStmt {
+    DeleteSubscriptionGroupsStmt("DELETE FROM subscription_groups", None)
+}
+impl DeleteSubscriptionGroupsStmt {
+    pub fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a mut C,
+    ) -> Result<Self, postgres::Error> {
+        self.1 = Some(client.prepare(self.0)?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c mut C,
+    ) -> Result<u64, postgres::Error> {
+        client.execute(self.0, &[])
     }
 }

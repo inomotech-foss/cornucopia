@@ -56,3 +56,11 @@ CREATE TABLE subscriptions (
     priority priority NOT NULL,
     info subscription_info
 );
+
+-- An array of a `via-base` mapped domain keeps its domain in row position, unlike a bare
+-- domain column, so it reads back as the mapped type without an override.
+CREATE TABLE subscription_groups (
+    id serial PRIMARY KEY,
+    imsis imsi[] NOT NULL,
+    spares imsi[]
+);

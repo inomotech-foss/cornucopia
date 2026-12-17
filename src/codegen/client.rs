@@ -97,8 +97,8 @@ pub(crate) fn gen_lib(
             pub use #runtime::ArrayIterator;
             pub use #runtime::{Domain, DomainArray};
             pub use #runtime::{
-                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
-                NullableIntoBase,
+                AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableFromBaseArray, NullableIntoBase,
             };
             pub use #runtime::{ArraySql, BytesSql, IterSql, StringSql};
         },
@@ -113,8 +113,8 @@ pub(crate) fn gen_lib(
             pub use array_iterator::ArrayIterator;
             pub use domain::{Domain, DomainArray};
             pub use domain::{
-                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
-                NullableIntoBase,
+                AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableFromBaseArray, NullableIntoBase,
             };
             pub use type_traits::{ArraySql, BytesSql, IterSql, StringSql};
         },
@@ -157,8 +157,8 @@ pub(crate) fn gen_runtime_lib(config: &Config) -> proc_macro2::TokenStream {
         pub use array_iterator::ArrayIterator;
         pub use domain::{Domain, DomainArray};
             pub use domain::{
-                AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,
-                NullableIntoBase,
+                AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase, NullableBaseArray,
+                NullableFromBaseArray, NullableIntoBase,
             };
         pub use type_traits::{ArraySql, BytesSql, IterSql, JsonSql, StringSql};
     };
@@ -615,6 +615,50 @@ pub fn core_domain() -> proc_macro2::TokenStream {
 
             fn accepts(ty: &Type) -> bool {
                 B::accepts(escape_domain(ty))
+            }
+        }
+
+        /// Reads an array of a `via-base` mapped domain, converting each element through
+        /// [`FromBase`]. An element the mapped type refuses is a decoding error.
+        pub struct FromBaseArray<T, B>(pub Vec<T>, PhantomData<fn() -> B>);
+
+        impl<'a, T, B> FromSql<'a> for FromBaseArray<T, B>
+        where
+            FromBase<T, B>: FromSql<'a>,
+        {
+            fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+                let elements = Vec::<FromBase<T, B>>::from_sql(ty, raw)?;
+                Ok(Self(
+                    elements.into_iter().map(|element| element.0).collect(),
+                    PhantomData,
+                ))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                Vec::<FromBase<T, B>>::accepts(ty)
+            }
+        }
+
+        /// [`FromBaseArray`] for an array with nullable elements.
+        pub struct NullableFromBaseArray<T, B>(pub Vec<Option<T>>, PhantomData<fn() -> B>);
+
+        impl<'a, T, B> FromSql<'a> for NullableFromBaseArray<T, B>
+        where
+            FromBase<T, B>: FromSql<'a>,
+        {
+            fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+                let elements = Vec::<Option<FromBase<T, B>>>::from_sql(ty, raw)?;
+                Ok(Self(
+                    elements
+                        .into_iter()
+                        .map(|element| element.map(|element| element.0))
+                        .collect(),
+                    PhantomData,
+                ))
+            }
+
+            fn accepts(ty: &Type) -> bool {
+                Vec::<Option<FromBase<T, B>>>::accepts(ty)
             }
         }
 
@@ -1392,7 +1436,7 @@ mod tests {
         assert!(lib.contains("pub use db_runtime::ArrayIterator;"));
         assert!(lib.contains("pub use db_runtime::{Domain, DomainArray};"));
         assert!(lib.contains(
-            "AsBase, BaseArray, FromBase, IntoBase, NullableAsBase, NullableBaseArray,\n    NullableIntoBase,"
+            "AsBase, BaseArray, FromBase, FromBaseArray, IntoBase, NullableAsBase,\n    NullableBaseArray, NullableFromBaseArray, NullableIntoBase,"
         ));
         assert!(lib.contains("pub use db_runtime::{ArraySql, BytesSql, IterSql, StringSql};"));
 

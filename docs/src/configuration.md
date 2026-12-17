@@ -278,7 +278,7 @@ iccid = { type = "vibe_sim::Iccid", via-base = true }
 
 Writing lends the value as the base type through `AsRef<str>` for a text base and `AsRef<[u8]>` for `bytea`. A `Copy` base such as `integer` or `uuid` is written by value through `From<&T>` on the base's Rust type. Reading builds the value from the base type through `TryFrom<String>`, `TryFrom<Vec<u8>>` or `TryFrom` of the `Copy` base. A stored value that `TryFrom` refuses is a decoding error, so the type's own checks also hold for what it reads.
 
-This works for parameters, row column overrides and composite fields. An array of the domain works as a parameter and takes any `AsRef<[T]>` of the mapped type, or of `Option<T>` for nullable elements. Codegen refuses an array of it in a row or a composite, and a base type without a plain borrowed and owned form, such as `jsonb`.
+This works for parameters, row column overrides and composite fields. An array of the domain works as a parameter and takes any `AsRef<[T]>` of the mapped type, or of `Option<T>` for nullable elements. In a row, it reads as a `Vec` of the mapped type, also in the borrowed row, and a refused element fails the read. Codegen refuses an array of it in a composite, and a base type without a plain borrowed and owned form, such as `jsonb`.
 
 ### Row column overrides
 

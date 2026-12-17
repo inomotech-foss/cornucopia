@@ -701,7 +701,7 @@ fn composite_fromsql(
         .zip(&read_idx)
         .map(|(p, idx)| {
             let read = quote!(postgres_types::private::read_value(fields[#idx].type_(), &mut out)?);
-            let Some(wrapper) = p.ty.base_row_wrapper() else {
+            let Some(wrapper) = p.ty.base_row_wrapper(false) else {
                 return read;
             };
             let wrapper = syn::parse_str::<syn::Type>(&wrapper).unwrap();

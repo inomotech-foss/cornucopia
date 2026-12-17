@@ -4,8 +4,10 @@ use codegen::{
         select_sim_iccid, select_sim_id_and_iccid, select_sim_ref, select_sims, update_sim_iccid,
     },
     queries::subscriptions::{
-        count_subscriptions_by_imsi, delete_subscriptions, insert_subscription,
-        insert_unchecked_imsi, select_priority_by_imsi, select_subscriptions,
+        count_subscriptions_by_imsi, delete_subscription_groups, delete_subscriptions,
+        insert_subscription, insert_subscription_group, insert_unchecked_imsi,
+        insert_unchecked_subscription_group, select_priority_by_imsi, select_subscription_groups,
+        select_subscriptions,
     },
     types::SimInfoBorrowed,
     types::SimRefBorrowed,
@@ -34,6 +36,8 @@ pub fn main() {
     test_via_base_round_trip(client);
     test_via_base_refuses_what_the_type_refuses(client);
     test_via_base_array(client);
+    test_via_base_array_read(client);
+    test_via_base_array_read_refuses_what_the_type_refuses(client);
 }
 
 // A mapped domain (`iccid`) is used by its configured Rust type, both as a parameter and,
@@ -195,4 +199,45 @@ pub fn test_via_base_array(client: &mut Client) {
     assert_eq!(count(client, None, &[Priority::new(3).unwrap()]), 0);
 
     delete_subscriptions().bind(client).unwrap();
+}
+
+// An array of a `via-base` mapped domain reads back as the mapped type, with nullable
+// elements and a nullable array too.
+pub fn test_via_base_array_read(client: &mut Client) {
+    let imsi = Imsi::new("901289999900830").unwrap();
+    let other = Imsi::new("901289999900831").unwrap();
+    insert_subscription_group()
+        .bind(
+            client,
+            &[imsi.clone(), other.clone()],
+            &Some(vec![None, Some(imsi.clone())]),
+        )
+        .unwrap();
+    insert_subscription_group()
+        .bind(client, &Vec::<Imsi>::new(), &None::<Vec<Option<Imsi>>>)
+        .unwrap();
+
+    let rows = select_subscription_groups().bind(client).all().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].imsis, vec![imsi.clone(), other]);
+    assert_eq!(rows[0].spares, Some(vec![None, Some(imsi)]));
+    assert!(rows[1].imsis.is_empty());
+    assert_eq!(rows[1].spares, None);
+
+    delete_subscription_groups().bind(client).unwrap();
+}
+
+// Each element converts through `TryFrom`, so one the Rust type refuses fails the read.
+pub fn test_via_base_array_read_refuses_what_the_type_refuses(client: &mut Client) {
+    insert_unchecked_subscription_group()
+        .bind(client, &"123456789012345")
+        .unwrap();
+
+    let error = select_subscription_groups().bind(client).all().unwrap_err();
+    assert!(
+        error.to_string().contains("error deserializing column"),
+        "{error}"
+    );
+
+    delete_subscription_groups().bind(client).unwrap();
 }
