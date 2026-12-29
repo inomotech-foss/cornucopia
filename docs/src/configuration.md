@@ -91,6 +91,16 @@ The runtime crate always defines the `JsonSql` trait, and therefore always depen
 
 See the [shared runtime](https://github.com/cornucopia-rs/cornucopia/tree/main/examples/shared_runtime) example for a full setup.
 
+## Debug output
+Generated row and parameter structs derive `Debug`, so a log or a panic message that formats one shows every column value. Set `derive-debug` to false to leave it out:
+
+```toml
+# Derive `Debug` on row and parameter structs (default: true)
+derive-debug = false
+```
+
+Enums and composites keep `Debug`, because `postgres_types::ToSql` requires it.
+
 ## Wasm features
 By default, the generated crate gets a `wasm-async` feature (or `wasm-sync`, for sync generation) that enables `tokio-postgres/js` and `chrono/wasmbind`.
 

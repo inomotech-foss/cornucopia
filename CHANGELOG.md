@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `via-base` domain mappings, which convert through the base type with `AsRef` and `TryFrom` so the mapped type needs no PostgreSQL traits
 - arrays of a `via-base` mapped domain as query parameters, bound from a slice, array, `Vec`, boxed slice or set through `BaseValues`
 - arrays of a `via-base` mapped domain in rows, read whole as a `Vec` of the mapped type
+- `derive-debug` option to leave `Debug` out of the generated row and parameter structs
 
 ### Changed
 

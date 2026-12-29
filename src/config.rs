@@ -43,6 +43,9 @@ pub struct Config {
     /// crate depends on it instead of emitting its own copy of the scaffold.
     #[serde(rename = "shared-runtime")]
     pub shared_runtime: Option<String>,
+    /// Derive `Debug` on the generated row and parameter structs
+    #[serde(rename = "derive-debug")]
+    pub derive_debug: bool,
     /// Emit the `wasm-async`/`wasm-sync` cargo features on the generated crate
     #[serde(rename = "wasm-features")]
     pub wasm_features: bool,
@@ -137,6 +140,7 @@ impl Default for Config {
             ignore_underscore_files: false,
             params_only: false,
             shared_runtime: None,
+            derive_debug: true,
             wasm_features: true,
             types: Types {
                 mapping: HashMap::new(),
@@ -525,6 +529,12 @@ impl ConfigBuilder {
         self
     }
 
+    /// Derive `Debug` on the generated row and parameter structs
+    pub fn derive_debug(mut self, derive_debug: bool) -> Self {
+        self.config.derive_debug = derive_debug;
+        self
+    }
+
     /// Emit the `wasm-async`/`wasm-sync` cargo features on the generated crate
     pub fn wasm_features(mut self, wasm_features: bool) -> Self {
         self.config.wasm_features = wasm_features;
@@ -672,6 +682,13 @@ fn default_true() -> bool {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn debug_is_derived_unless_switched_off() {
+        assert!(toml::from_str::<Config>("").unwrap().derive_debug);
+        let config: Config = toml::from_str("derive-debug = false").unwrap();
+        assert!(!config.derive_debug);
+    }
 
     #[test]
     fn manifest_dependencies_without_package_preserves_default_package() {

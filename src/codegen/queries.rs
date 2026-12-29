@@ -8,7 +8,11 @@ use crate::{
     type_registrar::uses_lifetime,
 };
 
-fn gen_params_struct(params: &PreparedItem, ctx: &GenCtx) -> proc_macro2::TokenStream {
+fn gen_params_struct(
+    params: &PreparedItem,
+    ctx: &GenCtx,
+    config: &Config,
+) -> proc_macro2::TokenStream {
     let PreparedItem {
         name,
         fields,
@@ -20,10 +24,11 @@ fn gen_params_struct(params: &PreparedItem, ctx: &GenCtx) -> proc_macro2::TokenS
     let traits = &mut Vec::new();
     let name_ident = format_ident!("{}", name.to_string());
 
-    let copy_attr = if *is_copy {
-        quote!(Clone, Copy,)
-    } else {
-        quote!()
+    let derive = match (*is_copy, config.derive_debug) {
+        (true, true) => quote!(#[derive(Clone, Copy, Debug)]),
+        (true, false) => quote!(#[derive(Clone, Copy)]),
+        (false, true) => quote!(#[derive(Debug)]),
+        (false, false) => quote!(),
     };
 
     let lifetime_param = if *is_ref { quote!('a,) } else { quote!() };
@@ -48,7 +53,7 @@ fn gen_params_struct(params: &PreparedItem, ctx: &GenCtx) -> proc_macro2::TokenS
         .collect();
 
     quote! {
-        #[derive(#copy_attr Debug)]
+        #derive
         pub struct #name_ident<#lifetime_param #(#traits_idx: #trait_bounds,)*> {
             #(pub #fields_name: #fields_ty,)*
         }
@@ -80,6 +85,11 @@ fn gen_row_structs(row: &PreparedItem, ctx: &GenCtx, config: &Config) -> proc_ma
         .collect();
 
     let copy_attr = if *is_copy { quote!(, Copy) } else { quote!() };
+    let debug_attr = if config.derive_debug {
+        quote!(Debug,)
+    } else {
+        quote!()
+    };
 
     let trait_attrs = traits
         .iter()
@@ -117,7 +127,7 @@ fn gen_row_structs(row: &PreparedItem, ctx: &GenCtx, config: &Config) -> proc_ma
         .collect::<Vec<_>>();
 
     let main_struct = quote! {
-        #[derive(Debug, Clone, PartialEq #copy_attr #(,#trait_attrs)*)]
+        #[derive(#debug_attr Clone, PartialEq #copy_attr #(,#trait_attrs)*)]
         #(#[#custom_attrs])*
         pub struct #name_ident {
             #(#fields_with_attrs,)*
@@ -711,7 +721,7 @@ fn gen_query_module(module: &PreparedModule, config: &Config) -> proc_macro2::To
 
     for params in module.params.values() {
         if params.is_named {
-            let param_tokens = gen_params_struct(params, &ctx);
+            let param_tokens = gen_params_struct(params, &ctx, config);
             tokens.extend(quote!(#param_tokens));
         }
     }
@@ -850,4 +860,65 @@ pub(crate) fn gen_queries(vfs: &mut Vfs, preparation: &Preparation, config: &Con
     };
 
     vfs.add("src/queries.rs", tokens);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Span;
+
+    fn derives(is_copy: bool, derive_debug: bool) -> [String; 2] {
+        let item = PreparedItem {
+            name: Span {
+                span: 0.into(),
+                value: "Row".to_string(),
+            },
+            fields: vec![],
+            traits: vec![],
+            is_copy,
+            is_named: true,
+            is_ref: false,
+            attributes: vec![],
+            attributes_borrowed: vec![],
+        };
+        let ctx = GenCtx::new(ModCtx::Queries, true);
+        let config = Config::builder().derive_debug(derive_debug).build();
+        [
+            gen_params_struct(&item, &ctx, &config),
+            gen_row_structs(&item, &ctx, &config),
+        ]
+        .map(|tokens| {
+            prettyplease::unparse(&syn::parse2(tokens).unwrap())
+                .lines()
+                .filter(|line| line.starts_with("#[derive"))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn rows_and_params_derive_debug_by_default() {
+        assert_eq!(
+            derives(false, true),
+            ["#[derive(Debug)]", "#[derive(Debug, Clone, PartialEq)]"]
+        );
+        assert_eq!(
+            derives(true, true),
+            [
+                "#[derive(Clone, Copy, Debug)]",
+                "#[derive(Debug, Clone, PartialEq, Copy)]"
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_and_params_leave_debug_out() {
+        assert_eq!(derives(false, false), ["", "#[derive(Clone, PartialEq)]"]);
+        assert_eq!(
+            derives(true, false),
+            [
+                "#[derive(Clone, Copy)]",
+                "#[derive(Clone, PartialEq, Copy)]"
+            ]
+        );
+    }
 }
